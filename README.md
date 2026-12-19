@@ -3,7 +3,7 @@
 A living-room party game for iPhone. The camera watches up to 4 players, shapes appear on screen,
 and every round ends in a snapshot that scores where each body is.
 
-**Version 1.6** includes:
+**Version 1.6.1** includes:
 
 - **Onboarding**: step into frame, get a colored ring, a sharp face portrait is taken from a full-resolution still,
   raise both hands to lock in (or the match starts 10 s after the first player is ready).
@@ -22,12 +22,13 @@ and every round ends in a snapshot that scores where each body is.
 ## Building
 
 GitHub Actions (`.github/workflows/build-ipa.yml`) generates the Xcode project with XcodeGen and
-builds the `.ipa` when started by hand (Actions → Build IPA → Run workflow) and attaches it to the GitHub Release for the
-current version (see Releases).
+builds the `.ipa` when started by hand (Actions → Build IPA → Run workflow) and attaches it to a new GitHub Release for the
+current version (see Releases). Releases are never overwritten: bump `MARKETING_VERSION` in `project.yml` before each release build.
+Each release includes `SHA256SUMS.txt` so downloads can be verified.
 
 ## Sideloading
 
-The IPA is unsigned; a sideloading tool signs it with your Apple ID:
+The IPA is ad-hoc signed; a sideloading tool re-signs it with your Apple ID:
 
 - **Sideloadly** (Mac/Windows): plug in the iPhone, drag the IPA in, sign in with your Apple ID, Start.
 - **AltStore / SideStore**: open the IPA from Files with AltStore, or use My Apps → +.

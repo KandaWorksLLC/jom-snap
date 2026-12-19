@@ -1,5 +1,6 @@
 import AVFoundation
 import CoreImage
+import QuartzCore
 import Vision
 import UIKit
 
@@ -10,7 +11,8 @@ final class CameraManager: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     private let output = AVCaptureVideoDataOutput()
     private let photoOutput = AVCapturePhotoOutput()
     private var photoHandler: ((CGImage?) -> Void)?
-    private var mirrorPhotos = false
+    /// Invalidates a photo capture timeout once the capture has answered. Session-queue confined.
+    private var photoGeneration = 0
     private let sessionQueue = DispatchQueue(label: "jomsnap.session")
     private let videoQueue = DispatchQueue(label: "jomsnap.video", qos: .userInteractive)
     private var input: AVCaptureDeviceInput?
@@ -20,8 +22,54 @@ final class CameraManager: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     private let poseRequest = VNDetectHumanBodyPoseRequest()
     private var frameCount = 0
 
-    /// Called on the video queue: frame image, poses, and a light level (0...1) every 15 frames.
-    var onFrame: ((CGImage, [Pose], Double?) -> Void)?
+    /// Called on the video queue: frame image, poses, a light level (0...1) every 15 frames,
+    /// and the capture time. The receiver must call the completion when it has consumed the
+    /// frame; until then newer frames are dropped instead of queueing up behind it.
+    var onFrame: ((CGImage, [Pose], Double?, Double, @escaping () -> Void) -> Void)?
+    /// Session interrupted (true) or interruption ended (false). Called on an arbitrary queue.
+    var onInterruption: ((Bool) -> Void)?
+    /// The session hit a runtime error and was restarted. Called on an arbitrary queue.
+    var onSessionError: (() -> Void)?
+
+    private let frameLock = NSLock()
+    private var frameInFlight = false
+
+    override init() {
+        super.init()
+        let center = NotificationCenter.default
+        center.addObserver(forName: AVCaptureSession.wasInterruptedNotification, object: session, queue: nil) { [weak self] _ in
+            self?.onInterruption?(true)
+        }
+        center.addObserver(forName: AVCaptureSession.interruptionEndedNotification, object: session, queue: nil) { [weak self] _ in
+            self?.resume()
+            self?.onInterruption?(false)
+        }
+        center.addObserver(forName: AVCaptureSession.runtimeErrorNotification, object: session, queue: nil) { [weak self] _ in
+            self?.resume()
+            self?.onSessionError?()
+        }
+    }
+
+    /// Restarts the session if it stopped (interruption, runtime error, backgrounding).
+    func resume() {
+        sessionQueue.async {
+            if !self.session.isRunning { self.session.startRunning() }
+        }
+    }
+
+    private func acquireFrame() -> Bool {
+        frameLock.lock()
+        defer { frameLock.unlock() }
+        if frameInFlight { return false }
+        frameInFlight = true
+        return true
+    }
+
+    private func releaseFrame() {
+        frameLock.lock()
+        frameInFlight = false
+        frameLock.unlock()
+    }
 
     /// -1 = follow the device; otherwise a fixed rotation in degrees.
     private var fixedRotation: CGFloat?
@@ -90,10 +138,14 @@ final class CameraManager: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         if !session.outputs.contains(photoOutput), session.canAddOutput(photoOutput) {
             session.addOutput(photoOutput)
         }
-        if let biggest = device.activeFormat.supportedMaxPhotoDimensions.max(by: { $0.width * $0.height < $1.width * $1.height }) {
-            photoOutput.maxPhotoDimensions = biggest
+        // Cap stills near what an avatar crop needs; a 48 MP decode just to downscale
+        // to 2400 px is a memory spike for no benefit.
+        let dims = device.activeFormat.supportedMaxPhotoDimensions
+        let capped = dims.filter { max($0.width, $0.height) <= 3000 }
+        if let best = capped.max(by: { $0.width * $0.height < $1.width * $1.height })
+            ?? dims.min(by: { max($0.width, $0.height) < max($1.width, $1.height) }) {
+            photoOutput.maxPhotoDimensions = best
         }
-        mirrorPhotos = mirror
         if let pc = photoOutput.connection(with: .video), pc.isVideoMirroringSupported {
             pc.automaticallyAdjustsVideoMirroring = false
             pc.isVideoMirrored = mirror
@@ -134,9 +186,9 @@ final class CameraManager: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         conn.videoRotationAngle = angle
     }
 
-    // MARK: Full-resolution stills (for face portraits)
+    // MARK: Stills (for face portraits, capped near avatar size)
 
-    /// Takes one full-resolution still, upright and mirrored like the video. Calls back on the session queue.
+    /// Takes one still, upright and mirrored like the video. Calls back on the session queue.
     func capturePhoto(_ done: @escaping (CGImage?) -> Void) {
         sessionQueue.async {
             guard self.photoHandler == nil, self.session.isRunning, self.session.outputs.contains(self.photoOutput) else {
@@ -144,11 +196,29 @@ final class CameraManager: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
                 return
             }
             self.photoHandler = done
+            self.photoGeneration += 1
+            let generation = self.photoGeneration
+            // A capture that never answers must not wedge photoBusy for the whole session.
+            self.sessionQueue.asyncAfter(deadline: .now() + 5) {
+                guard self.photoGeneration == generation, let handler = self.photoHandler else { return }
+                self.photoHandler = nil
+                handler(nil)
+            }
             let settings = AVCapturePhotoSettings()
             settings.maxPhotoDimensions = self.photoOutput.maxPhotoDimensions
             settings.flashMode = .off
             settings.photoQualityPrioritization = .balanced
             self.photoOutput.capturePhoto(with: settings, delegate: self)
+        }
+    }
+
+    func photoOutput(_ output: AVCapturePhotoOutput, didFinishCaptureFor resolvedSettings: AVCaptureResolvedPhotoSettings, error: Error?) {
+        guard error != nil else { return }
+        sessionQueue.async {
+            self.photoGeneration += 1
+            let handler = self.photoHandler
+            self.photoHandler = nil
+            handler?(nil)
         }
     }
 
@@ -158,6 +228,7 @@ final class CameraManager: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             image = Self.upright(ui, maxSide: 2400)
         }
         sessionQueue.async {
+            self.photoGeneration += 1
             let handler = self.photoHandler
             self.photoHandler = nil
             handler?(image)
@@ -177,7 +248,14 @@ final class CameraManager: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     }
 
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
-        guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        let capturedAt = CACurrentMediaTime()
+        // Latest-frame-only: if the previous frame hasn't been consumed yet, drop this
+        // one before doing any Vision work instead of building a backlog.
+        guard acquireFrame() else { return }
+        guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else {
+            releaseFrame()
+            return
+        }
 
         var poses: [Pose] = []
         let handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer, orientation: .up, options: [:])
@@ -189,11 +267,18 @@ final class CameraManager: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         if poses.count > 6 { poses = Array(poses.prefix(6)) }
 
         let ci = CIImage(cvPixelBuffer: pixelBuffer)
-        guard let cg = ciContext.createCGImage(ci, from: ci.extent) else { return }
+        guard let cg = ciContext.createCGImage(ci, from: ci.extent) else {
+            releaseFrame()
+            return
+        }
 
         frameCount += 1
         let light: Double? = frameCount % 15 == 0 ? Self.luminance(pixelBuffer) : nil
-        onFrame?(cg, poses, light)
+        if let onFrame {
+            onFrame(cg, poses, light, capturedAt) { [weak self] in self?.releaseFrame() }
+        } else {
+            releaseFrame()
+        }
     }
 
     /// Rough average brightness of a BGRA frame, sampled sparsely.

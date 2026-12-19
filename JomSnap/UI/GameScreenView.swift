@@ -11,6 +11,8 @@ struct GameScreenView: View {
             Color.black.ignoresSafeArea()
             GeometryReader { geo in
                 GameCanvas(engine: engine, size: geo.size, boost: boost)
+                    .onAppear { engine.noteDisplaySize(geo.size, isTV: isTV) }
+                    .onChange(of: geo.size) { _, newSize in engine.noteDisplaySize(newSize, isTV: isTV) }
             }
             .clipped()
         }
@@ -26,16 +28,20 @@ struct GameCanvas: View {
 
     /// UI scale so text and panels fit whatever the screen shape is.
     private var scale: CGFloat { max(0.3, min(size.width / 1280, size.height / 720)) * boost }
-    /// The camera world in the camera image's own shape, scaled to fill the screen (edges may be cropped).
+    /// The camera world in the camera image's own shape, letterbox-fitted inside the screen
+    /// so everything that can score is visible; the party gradient fills the bars.
     private var world: CGSize {
         let a = max(0.2, engine.frameAspect)
-        let h = max(size.height, size.width / a)
-        return CGSize(width: h * a, height: h)
+        let w = min(size.width, size.height * a)
+        return CGSize(width: w, height: w / a)
     }
     private var frozen: Bool { engine.phase == .snapshot || engine.phase == .reveal }
 
     var body: some View {
         ZStack {
+            LinearGradient(colors: [Color(red: 1, green: 0.25, blue: 0.55), Color(red: 1, green: 0.62, blue: 0.15)],
+                           startPoint: .top, endPoint: .bottom)
+                .frame(width: size.width, height: size.height)
             ZStack {
                 background
                 shapesLayer
