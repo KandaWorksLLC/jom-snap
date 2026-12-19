@@ -55,10 +55,12 @@ final class SuperSaveMode: GameMode {
     /// How long before a shot arrives its landing ring shows (none on the last stages: "Trick shots").
     private var ringLead: Double = 1.5
     private var liveT: Double = 0
+    private var visible = CGRect(x: 0, y: 0, width: 1, height: 1)
     static let ballsEach = 5
 
     func startRound(_ ctx: RoundContext) {
         aspect = ctx.aspect
+        visible = ctx.visibleRect
         delay = ctx.seenDelay
         liveT = 0
         let i = ctx.level, r = ctx.round
@@ -88,7 +90,8 @@ final class SuperSaveMode: GameMode {
                 else if side > 0 { a = CGFloat.random(in: (.pi * 1.6)...(.pi * 2.1)) }
                 else { a = CGFloat.random(in: (.pi * 0.95)...(.pi * 2.05)) }
                 let d = h * CGFloat.random(in: reach)
-                return CGPoint(x: clamp(chest.x + cos(a) * d / aspect, 0.04, 0.96), y: clamp(chest.y + sin(a) * d, top + 0.02, bottom - 0.04))
+                return visible.holding(CGPoint(x: clamp(chest.x + cos(a) * d / aspect, 0.04, 0.96),
+                                               y: clamp(chest.y + sin(a) * d, top + 0.02, bottom - 0.04)))
             }
             var kinds = Array(repeating: false, count: Self.ballsEach) + Array(repeating: true, count: bombs)
             kinds.shuffle()
@@ -102,7 +105,7 @@ final class SuperSaveMode: GameMode {
                 for (g, idx) in group.enumerated() {
                     let target = spot(side: two ? (g == 0 ? -1 : 1) : 0)
                     let curvy = !kinds[idx] && Double.random(in: 0..<1) < curveChance
-                    let fake = curvy ? CGPoint(x: clamp(target.x + (target.x < chest.x ? 1 : -1) * h * 0.3 / aspect, 0.04, 0.96), y: target.y) : target
+                    let fake = curvy ? visible.holding(CGPoint(x: clamp(target.x + (target.x < chest.x ? 1 : -1) * h * 0.3 / aspect, 0.04, 0.96), y: target.y)) : target
                     let from = CGPoint(x: 0.5 + (target.x - 0.5) * 0.25, y: max(0.02, top - 0.04))
                     let sprite = kinds[idx] ? "ItemBomb" : (look.sprites.randomElement() ?? look.sprite)
                     shots.append(Shot(keeper: p.id, target: target, fake: fake, from: from, launch: t, arrive: t + flight,
@@ -278,9 +281,11 @@ final class PopUpPalsMode: GameMode {
     private var radius: CGFloat = 0.06
     private var aspect: CGFloat = 16.0 / 9.0
     private var delay: Double = 0
+    private var visible = CGRect(x: 0, y: 0, width: 1, height: 1)
 
     func startRound(_ ctx: RoundContext) {
         aspect = ctx.aspect
+        visible = ctx.visibleRect
         delay = ctx.seenDelay
         let i = ctx.level, r = ctx.round
         let looks = PalLook.world(i / 2)
@@ -315,7 +320,8 @@ final class PopUpPalsMode: GameMode {
                     for _ in 0..<12 {
                         let a = CGFloat.random(in: (.pi * 0.9)...(.pi * 2.1))
                         let d = h * CGFloat.random(in: reach)
-                        c = CGPoint(x: clamp(chest.x + cos(a) * d / aspect, 0.05, 0.95), y: clamp(chest.y + sin(a) * d, top + 0.03, bottom - 0.05))
+                        c = visible.holding(CGPoint(x: clamp(chest.x + cos(a) * d / aspect, 0.05, 0.95),
+                                                    y: clamp(chest.y + sin(a) * d, top + 0.03, bottom - 0.05)))
                         if !placed.contains(where: { hdist($0, c, aspect) < radius * 3 }) { break }
                     }
                     placed.append(c)
@@ -456,13 +462,18 @@ final class RocketPumpMode: GameMode {
     private var lastT: Double = 0
     private var aspect: CGFloat = 16.0 / 9.0
     private var sprite = "RocketA"
+    private var visible = CGRect(x: 0, y: 0, width: 1, height: 1)
+    /// When the snapshot was taken, seconds after the telegraph started (the planned end unless skipped).
+    private var freezeAt: Double = .infinity
 
     func startRound(_ ctx: RoundContext) {
         aspect = ctx.aspect
+        visible = ctx.visibleRect
         let i = ctx.level, r = ctx.round
         sprite = Self.rockets[max(0, min(4, i / 2))]
         telegraphDuration = 2.8 + ctx.settings.tvDelay
         liveDuration = max(4.0, 6.0 - 0.12 * Double(i) - 0.05 * Double(r))
+        freezeAt = telegraphDuration + liveDuration
         // A smaller zone, harder pumping, leaks, a moving zone and a blind finish, stage by stage.
         zoneHalf = max(0.04, 0.12 - 0.01 * Double(i))
         zoneMid = Double.random(in: 0.45...(0.85 - zoneHalf))
@@ -480,9 +491,18 @@ final class RocketPumpMode: GameMode {
             // The rocket stands over its player's head, as big as the room above the head allows: standing back
             // for the whole body puts heads near the top of the picture. (The drawing is 1.5 sizes tall.)
             let side = clamp(min(h * 0.34, (head.y - 0.02) / 1.5), 0.1, 0.3)
-            let spot = CGPoint(x: clamp(head.x, 0.06, 0.94), y: clamp(head.y - side * 0.75 - 0.01, 0.02 + side * 0.75, 0.8))
+            let spot = visible.holding(CGPoint(x: clamp(head.x, 0.06, 0.94),
+                                               y: clamp(head.y - side * 0.75 - 0.01, 0.02 + side * 0.75, 0.8)))
             tanks[p.id] = Tank(h: h, spot: spot, side: side)
         }
+    }
+
+    func setFreeze(at secondsIntoRound: Double) { freezeAt = secondsIntoRound }
+
+    /// Seconds into the live part when the snapshot was taken (the end, unless skipped early), so the
+    /// wandering green zone is judged where it was in the photo, not where it would have wandered to.
+    private var freezeLive: Double {
+        min(liveDuration, max(0, min(freezeAt, telegraphDuration + liveDuration) - telegraphDuration))
     }
 
     /// The middle of the green zone at time t of the live part.
@@ -513,7 +533,7 @@ final class RocketPumpMode: GameMode {
     }
 
     func items(phase: RoundPhase, progress: Double) -> [DrawItem] {
-        let t = phase == .live ? progress * liveDuration : (phase == .frozen ? liveDuration : 0)
+        let t = phase == .live ? progress * liveDuration : (phase == .frozen ? freezeLive : 0)
         let m = mid(t)
         let gauge = !(phase == .live && blindFrom.map { t >= $0 } == true)
         return tanks.sorted(by: { $0.key < $1.key }).map { entry -> DrawItem in
@@ -528,7 +548,7 @@ final class RocketPumpMode: GameMode {
     }
 
     func judge(poses: [Int: Pose], outlines: [Int: [CGPoint]], players: [Player], settings: GameSettings) -> [Int: RoundResult] {
-        let m = mid(liveDuration), lo = m - zoneHalf, hi = m + zoneHalf
+        let m = mid(freezeLive), lo = m - zoneHalf, hi = m + zoneHalf
         var out: [Int: RoundResult] = [:]
         for p in players {
             guard let tank = tanks[p.id] else {

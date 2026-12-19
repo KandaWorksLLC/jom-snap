@@ -19,6 +19,10 @@ final class Tracker {
     private(set) var frame = 0
     /// About a second of frames (30 a second; 24 when the phone is warm).
     static let shortGap = 30
+    /// Seconds a pose stays usable after its track last matched a body. Longer than this and the
+    /// player has probably moved, so drawing or judging them where they were would be wrong;
+    /// about ten frames is enough to ride out a brief miss without showing a stale body.
+    static let poseFreshness: Double = 0.35
 
     func reset() {
         tracks = [:]
@@ -32,29 +36,67 @@ final class Tracker {
     /// can't take over their score.
     func update(poses: [Pose], now: Double, allowNew: Bool, maxTracks: Int) {
         frame += 1
-        var pairs: [(cost: CGFloat, track: Int, pose: Int)] = []
-        for (id, tr) in tracks {
+        let trackIDs = tracks.keys.sorted()
+        // costs[i][j] is how far body j is from where track i last was (position, plus a little
+        // for a change in body size), or nil if it's too far away to be the same person.
+        let costs: [[CGFloat?]] = trackIDs.map { id in
+            let tr = tracks[id]!
             let missed = frame - tr.lastFrame - 1
             // A moment out of view (a fast move, someone walking past) is still the same person.
             // While identifying, someone out of view for a while can come back from further away.
             let limit: CGFloat = missed <= Self.shortGap ? 0.22 : (allowNew ? 0.45 : 0)
-            guard limit > 0 else { continue }
-            for (pi, p) in poses.enumerated() {
+            return poses.map { p in
+                guard limit > 0 else { return nil }
                 let d = hypot(p.center.x - tr.pose.center.x, p.center.y - tr.pose.center.y)
                 let s = abs(p.height - tr.pose.height) / max(tr.pose.height, 0.05)
                 let cost = d + 0.15 * s
-                if cost < limit { pairs.append((cost, id, pi)) }
+                return cost < limit ? cost : nil
             }
         }
-        pairs.sort { $0.cost < $1.cost }
 
-        var usedTracks = Set<Int>(), usedPoses = Set<Int>()
-        for pair in pairs where !usedTracks.contains(pair.track) && !usedPoses.contains(pair.pose) {
-            usedTracks.insert(pair.track)
-            usedPoses.insert(pair.pose)
-            tracks[pair.track]?.pose = poses[pair.pose]
-            tracks[pair.track]?.lastSeen = now
-            tracks[pair.track]?.lastFrame = frame
+        // Choose the set of matches that pairs up the most tracks, and among those the closest
+        // bodies overall. Taking the closest pair first could hand a body to one track and leave
+        // another with nobody, even though a slightly worse pairing would have kept both. There
+        // are at most 8 tracks, so trying every combination (remembering repeats) is cheap.
+        // Bodies past the first 12 can't take a track; there are never that many people in frame,
+        // and the cap keeps the combinations bounded whatever Vision hands back.
+        let matchable = min(poses.count, 12)
+        struct Plan {
+            var matches = 0
+            var cost: CGFloat = 0
+            /// The body this track takes, or -1 if it sits this frame out.
+            var pose = -1
+        }
+        var memo: [Int: Plan] = [:]
+        func bestPlan(_ i: Int, _ used: Int) -> Plan {
+            if i == trackIDs.count { return Plan() }
+            let key = (i << matchable) | used
+            if let hit = memo[key] { return hit }
+            var best = bestPlan(i + 1, used)  // This track sits this frame out.
+            best.pose = -1
+            for j in 0..<matchable where used & (1 << j) == 0 {
+                guard let c = costs[i][j] else { continue }
+                let rest = bestPlan(i + 1, used | (1 << j))
+                let candidate = Plan(matches: rest.matches + 1, cost: rest.cost + c, pose: j)
+                if candidate.matches > best.matches
+                    || (candidate.matches == best.matches && candidate.cost < best.cost) {
+                    best = candidate
+                }
+            }
+            memo[key] = best
+            return best
+        }
+
+        var usedPoses = Set<Int>()
+        var used = 0
+        for i in trackIDs.indices {
+            let plan = bestPlan(i, used)
+            guard plan.pose >= 0 else { continue }
+            used |= 1 << plan.pose
+            usedPoses.insert(plan.pose)
+            tracks[trackIDs[i]]?.pose = poses[plan.pose]
+            tracks[trackIDs[i]]?.lastSeen = now
+            tracks[trackIDs[i]]?.lastFrame = frame
         }
 
         var rest = poses.enumerated().filter { !usedPoses.contains($0.offset) }.map(\.element)

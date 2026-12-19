@@ -27,7 +27,7 @@ current version (see Releases).
 
 ## Sideloading
 
-The IPA is unsigned; a sideloading tool signs it with your Apple ID:
+The IPA is ad-hoc signed; a sideloading tool re-signs it with your Apple ID:
 
 - **Sideloadly** (Mac/Windows): plug in the iPhone, drag the IPA in, sign in with your Apple ID, Start.
 - **AltStore / SideStore**: open the IPA from Files with AltStore, or use My Apps → +.

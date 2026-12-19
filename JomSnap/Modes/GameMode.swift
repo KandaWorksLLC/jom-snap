@@ -281,6 +281,9 @@ struct RoundContext {
     var level: Int = 0
     /// Width / height of the camera image: about 1.78 in landscape, 0.56 in portrait.
     var aspect: CGFloat = 16.0 / 9.0
+    /// The part of the camera image actually on screen (the rest is cropped off). Shapes spawned outside it
+    /// can't be seen, so spawns stay inside it.
+    var visibleRect: CGRect = CGRect(x: 0, y: 0, width: 1, height: 1)
 
     /// Dodge & Grab's own stage settings.
     var stage: BoxStage { BoxStage(rawValue: max(0, min(9, level))) ?? .jellyPark }
@@ -341,6 +344,10 @@ protocol GameMode: AnyObject {
     func setFaces(_ faces: [Int: VisionJobs.FaceReading])
     func startRound(_ ctx: RoundContext)
     func tick(phase: RoundPhase, elapsed: Double, players: [Player])
+    /// The snapshot was taken this many seconds after the telegraph started (the round can be skipped early,
+    /// so this can be well before the planned end). Games whose shapes move on a schedule judge where the
+    /// shapes were then, not where they would have ended up.
+    func setFreeze(at secondsIntoRound: Double)
     func items(phase: RoundPhase, progress: Double) -> [DrawItem]
     func judge(poses: [Int: Pose], outlines: [Int: [CGPoint]], players: [Player], settings: GameSettings) -> [Int: RoundResult]
     func banner(phase: RoundPhase) -> String
@@ -364,10 +371,18 @@ extension GameMode {
     var needsFaces: Bool { false }
     func setFaces(_ faces: [Int: VisionJobs.FaceReading]) {}
     func tick(phase: RoundPhase, elapsed: Double, players: [Player]) {}
+    func setFreeze(at secondsIntoRound: Double) {}
 }
 
 func clamp(_ v: CGFloat, _ lo: CGFloat, _ hi: CGFloat) -> CGFloat { min(hi, max(lo, v)) }
 
+extension CGRect {
+    /// The same point pulled inside this rect, so a spawn in the cropped-off part of the picture is moved
+    /// to the nearest spot players can actually see.
+    func holding(_ p: CGPoint) -> CGPoint {
+        CGPoint(x: clamp(p.x, minX, maxX), y: clamp(p.y, minY, maxY))
+    }
+}
 
 // MARK: - Dodge & Grab stages
 
@@ -464,16 +479,21 @@ final class BoxDodgeMode: GameMode {
     private var yRange: ClosedRange<CGFloat> = 0.1...0.95
     private var tabletop = false
     private var aspect: CGFloat = 16.0 / 9.0
+    private var visible = CGRect(x: 0, y: 0, width: 1, height: 1)
+    /// When the snapshot was taken, seconds after the telegraph started (the planned end unless skipped).
+    private var freezeAt: Double = .infinity
     /// This round's moving boxes change direction mid-round.
     private var turns = false
 
     func startRound(_ ctx: RoundContext) {
         stage = ctx.stage
         aspect = ctx.aspect
+        visible = ctx.visibleRect
         collected = []
         let r = ctx.round
         telegraphDuration = max(2.0, 2.8 - Double(r) * 0.08) + ctx.settings.tvDelay
         liveDuration = max(3.2, 4.2 - Double(r) * 0.1)
+        freezeAt = endTime
         let headY = ctx.avgHeadY, footY = ctx.avgFootY, h = ctx.avgHeight
         // Tabletop: players sit close, so only heads and shoulders show. Bigger, slower buddies
         // stay around head height, and stars float within a head-dodge's reach.
@@ -488,8 +508,11 @@ final class BoxDodgeMode: GameMode {
             top = clamp(headY - h * 0.1, 0.04, 0.6)
             bottom = clamp(ctx.settings.upperBodyOnly ? headY + h * 0.55 : footY + 0.02, top + 0.25, 0.98)
         }
-        xRange = 0.03...0.97
-        yRange = top...bottom
+        // Buddies bounce and spawn only in the part of the picture on screen, or they'd bonk from off-screen.
+        let xLo = max(0.03, visible.minX), xHi = min(0.97, visible.maxX)
+        xRange = xHi >= xLo ? xLo...xHi : visible.midX...visible.midX
+        let yLo = max(top, visible.minY), yHi = min(bottom, visible.maxY)
+        yRange = yHi >= yLo ? yLo...yHi : visible.midY...visible.midY
         // Smaller boxes than before (Kelvin, 2026-12-10); tabletop players sit close, so a bit bigger there.
         // Square in camera-height units, so the buddy art fills its box and a bonk is a touch on the picture.
         let grow: CGFloat = table ? 1.3 : 1
@@ -508,8 +531,9 @@ final class BoxDodgeMode: GameMode {
             let side = CGFloat.random(in: 0.11...0.145) * grow * hf
             let w = side / max(0.2, aspect), hh = side
             let still = i >= moving
-            let maxX = 0.97 - w, maxY = max(top, bottom - hh)
-            var rect = CGRect(x: 0.5, y: top, width: w, height: hh)
+            let maxX = max(xRange.lowerBound, xRange.upperBound - w)
+            let maxY = max(yRange.lowerBound, yRange.upperBound - hh)
+            var rect = CGRect(x: xRange.lowerBound, y: yRange.lowerBound, width: w, height: hh)
             for _ in 0..<12 {
                 if still, (i - moving) % 2 == 0, !ps.isEmpty {
                     // Every other still box sits on someone's spot, at head or chest height and a little to one
@@ -517,9 +541,11 @@ final class BoxDodgeMode: GameMode {
                     let pose = ps[(i + Int.random(in: 0..<ps.count)) % ps.count]
                     let y = (Bool.random() ? pose.head?.y : pose.shoulderMid?.y) ?? pose.center.y
                     let x = pose.center.x + CGFloat.random(in: -0.8...0.8) * w
-                    rect.origin = CGPoint(x: clamp(x - w / 2, 0.03, maxX), y: clamp(y - hh / 2, top, maxY))
+                    rect.origin = CGPoint(x: clamp(x - w / 2, xRange.lowerBound, maxX),
+                                          y: clamp(y - hh / 2, yRange.lowerBound, maxY))
                 } else {
-                    rect.origin = CGPoint(x: CGFloat.random(in: 0.03...maxX), y: CGFloat.random(in: top...maxY))
+                    rect.origin = CGPoint(x: CGFloat.random(in: xRange.lowerBound...maxX),
+                                          y: CGFloat.random(in: yRange.lowerBound...maxY))
                 }
                 if !placed.contains(where: { $0.insetBy(dx: -0.04, dy: -0.04).intersects(rect) }) { break }
             }
@@ -559,7 +585,8 @@ final class BoxDodgeMode: GameMode {
             for _ in 0..<10 {
                 let a = CGFloat.random(in: 0...(2 * .pi))
                 let d = ph * CGFloat.random(in: stage.starReach)
-                c = CGPoint(x: clamp(cx + cos(a) * d * wf * wf, 0.06, 0.94), y: clamp(cy - abs(sin(a)) * d * 1.1, top + 0.03, bottom - 0.05))
+                c = visible.holding(CGPoint(x: clamp(cx + cos(a) * d * wf * wf, 0.06, 0.94),
+                                            y: clamp(cy - abs(sin(a)) * d * 1.1, top + 0.03, bottom - 0.05)))
                 if !placed.contains(where: { $0.insetBy(dx: -0.04, dy: -0.04).contains(c) }) { break }
             }
             let drift = stage.driftingStars ? CGFloat.random(in: 0.015...0.03) * (Bool.random() ? 1 : -1) : 0
@@ -602,18 +629,24 @@ final class BoxDodgeMode: GameMode {
     }
 
     private func center(_ g: Goodie, t: Double) -> CGPoint {
-        CGPoint(x: reflect(g.origin.x + g.vx * CGFloat(t), 0.06, 0.94),
-                y: g.origin.y + CGFloat(sin(t * 2.2 + g.phase)) * 0.012)
+        // A drifting star bounces inside the visible part too, so it never drifts off-screen.
+        let lo = max(0.06, visible.minX), hi = min(0.94, visible.maxX)
+        return CGPoint(x: reflect(g.origin.x + g.vx * CGFloat(t), lo, max(lo, hi)),
+                       y: clamp(g.origin.y + CGFloat(sin(t * 2.2 + g.phase)) * 0.012, visible.minY, visible.maxY))
     }
 
     private var endTime: Double { telegraphDuration + liveDuration }
+    /// Where the buddies and stars were in the snapshot photo (the end, unless the round was skipped early).
+    private var judgeTime: Double { min(freezeAt, endTime) }
+
+    func setFreeze(at secondsIntoRound: Double) { freezeAt = secondsIntoRound }
 
     func items(phase: RoundPhase, progress: Double) -> [DrawItem] {
         let t: Double
         switch phase {
         case .telegraph: t = progress * telegraphDuration
         case .live: t = telegraphDuration + progress * liveDuration
-        case .frozen: t = endTime
+        case .frozen: t = judgeTime
         }
         let solid = phase != .telegraph
         let alpha = phase == .telegraph ? 0.35 + 0.65 * progress : 1
@@ -627,10 +660,10 @@ final class BoxDodgeMode: GameMode {
     func judge(poses: [Int: Pose], outlines: [Int: [CGPoint]], players: [Player], settings: GameSettings) -> [Int: RoundResult] {
         // The art doesn't reach the very corners of its box, so the corners don't bonk.
         let finals = boxes.map { b -> CGRect in
-            let r = rect(b, t: endTime)
+            let r = rect(b, t: judgeTime)
             return r.insetBy(dx: r.width * 0.08, dy: r.height * 0.08)
         }
-        let stars = goodies.map { (center($0, t: endTime), $0.radius) }
+        let stars = goodies.map { (center($0, t: judgeTime), $0.radius) }
         let parts = BodyPart.scored(upperBodyOnly: settings.upperBodyOnly || tabletop)
         var out: [Int: RoundResult] = [:]
         for p in players {
@@ -754,6 +787,8 @@ final class StatueTagMode: GameMode {
     private var freezeLimit: CGFloat = 0.06
     private var upper = false
     private var aspect: CGFloat = 16.0 / 9.0
+    /// When the snapshot was taken, seconds after the telegraph started (the planned end unless skipped).
+    private var freezeAt: Double = .infinity
     /// From stage 7 the statues hold a pose at the last freeze: the pose, and its card.
     private var statuePose: PoseTemplate?
     private var card: [Joint: CGPoint] = [:]
@@ -784,6 +819,8 @@ final class StatueTagMode: GameMode {
     var freezing: Bool? { frozenNow }
     var tally: [Int: Int] { points }
 
+    func setFreeze(at secondsIntoRound: Double) { freezeAt = secondsIntoRound }
+
     func startRound(_ ctx: RoundContext) {
         let i = ctx.level
         upper = ctx.upperBody
@@ -794,6 +831,7 @@ final class StatueTagMode: GameMode {
         watchers = (0..<n).map { StatueWatcher(rawValue: (first.rawValue + $0 * 2) % StatueWatcher.allCases.count) ?? .kid }
         plan(level: i, watchers: n)
         telegraphDuration = 1.6 + ctx.settings.tvDelay
+        freezeAt = telegraphDuration + liveDuration
         // Players see the TV a moment late, so a frozen player has a moment more there.
         grace = max(0.25, 0.4 - 0.015 * Double(i)) + ctx.seenDelay
         freezeLimit = 0.065 - 0.002 * CGFloat(i) - (i >= 8 ? 0.008 : 0)
@@ -886,7 +924,8 @@ final class StatueTagMode: GameMode {
         switch phase {
         case .telegraph: return elapsed - telegraphDuration
         case .live: return elapsed
-        case .frozen: return liveDuration
+        // The photo's moment on this clock, so an early skip freezes the watchers where they were.
+        case .frozen: return min(liveDuration, freezeAt - telegraphDuration)
         }
     }
 
@@ -1015,7 +1054,7 @@ final class StatueTagMode: GameMode {
         var out: [DrawItem] = []
         let label = statuePose.map { "Freeze as a \($0.name)!" } ?? ""
         for w in watchers.indices {
-            let f = phase == .frozen ? 1 : facing(w, t)
+            let f = facing(w, t)
             // The statue pose's card shows from just before the last turn.
             let showCard = w == 0 && statuePose != nil && t >= finalStart - 1.5
             out.append(.watcher(look: watchers[w].rawValue, facing: f, slot: w, count: watchers.count,
@@ -1043,6 +1082,8 @@ final class StatueTagMode: GameMode {
             }
             var r = RoundResult()
             r.streakEligible = true
+            // In the snapshot photo, or hiding out of it after dancing for points.
+            let present = poses[p.id] != nil
             var total = points[p.id] ?? 0
             let danced = moves[p.id] ?? 0, times = caughtTimes[p.id] ?? 0
             r.lines = [ScoreLine(danced == 0 ? "No dance moves" : "Danced " + Judge.count(danced, "1 move", "moves"),
@@ -1051,9 +1092,10 @@ final class StatueTagMode: GameMode {
                 r.lines.append(ScoreLine("Moved while a watcher looked" + (times > 1 ? " (\(times) times)" : ""),
                                          -(caughtLost[p.id] ?? 0), art: looker.front))
             }
-            // From stage 7: the statue pose at the snap, +2 (inside the 10) or -2.
+            // From stage 7: the statue pose at the snap, +2 (inside the 10) or -2. Skipped before the last
+            // freeze even started, there was no pose to hold yet, so it neither adds nor takes points.
             var poseOK = true
-            if let target = statuePose {
+            if let target = statuePose, freezeAt - telegraphDuration >= finalStart {
                 var score: CGFloat = 0
                 if let pose = poses[p.id], let s = PoseMatch.similarity(target.points, PoseMatch.hu(pose, aspect: aspect), upper: upper) {
                     score = s.score
@@ -1063,11 +1105,17 @@ final class StatueTagMode: GameMode {
                 total += change
                 r.lines.append(ScoreLine(poseOK ? "Froze as a \(target.name)" : "Not the \(target.name) pose", change, symbol: "figure.stand"))
             }
+            if !present {
+                // Hiding out of the photo keeps only a token of the dance points, never a clean round.
+                let capped = min(total, 2)
+                r.lines.append(ScoreLine("Not in the photo", capped - total, symbol: "eye.slash.fill"))
+                total = capped
+            }
             r.delta = total
-            r.clean = times == 0 && danced >= 3 && poseOK
+            r.clean = present && times == 0 && danced >= 3 && poseOK
             r.hitPoints = finalMovers[p.id] ?? []
             if times == 0, let pose = poses[p.id] { r.goodPoints = Array(pose.points.values) }
-            r.note = times > 0 ? "Caught moving!" : (danced >= 6 ? "Dance machine!" : "Perfect statue!")
+            r.note = !present ? "Where did you go?" : (times > 0 ? "Caught moving!" : (danced >= 6 ? "Dance machine!" : "Perfect statue!"))
             out[p.id] = r
         }
         return out

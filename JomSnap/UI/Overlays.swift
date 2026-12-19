@@ -277,7 +277,12 @@ struct ResultsOverlay: View {
     let size: CGSize
     @Environment(\.portraitLayout) private var portrait
 
-    private var ranked: [Player] { engine.scoreboardOrder.compactMap { id in engine.players.first { $0.id == id } } }
+    /// Present players first (only they can be crowned), then anyone who wandered off, still by score.
+    private var ranked: [Player] {
+        let present = Set(engine.presentForResults.map(\.id))
+        let ordered = engine.scoreboardOrder.compactMap { id in engine.players.first { $0.id == id } }
+        return ordered.filter { present.contains($0.id) } + ordered.filter { !present.contains($0.id) }
+    }
     private var choices: [GameEngine.ResultsChoice] { engine.resultsChoices }
     /// The tiles are sized like the staging screen's game tiles.
     private var tileScale: CGFloat { scale * (portrait ? 0.62 : 0.56) }

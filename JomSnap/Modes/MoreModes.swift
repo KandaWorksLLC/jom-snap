@@ -357,15 +357,20 @@ final class HoleInWallMode: GameMode {
     /// From stage 5 the holes slide sideways as the wall comes in: how far (normalized x) by the snapshot.
     private var slide: CGFloat = 0
     private var look = 0
+    private var visible = CGRect(x: 0, y: 0, width: 1, height: 1)
+    /// When the snapshot was taken, seconds after the telegraph started (the planned end unless skipped).
+    private var freezeAt: Double = .infinity
 
     func startRound(_ ctx: RoundContext) {
         aspect = ctx.aspect
         upper = ctx.upperBody
+        visible = ctx.visibleRect
         look = ctx.level / 2
         let i = Double(ctx.level), r = Double(ctx.round)
         template = PoseTemplate.pick(upperBody: upper, level: ctx.level, avoid: template.name)
         telegraphDuration = max(1.8, 3.2 - 0.09 * i - 0.08 * r) + ctx.settings.tvDelay
         liveDuration = max(1.8, 3.2 - 0.1 * i - 0.06 * r)
+        freezeAt = telegraphDuration + liveDuration
         tolerance = 1.3 - 0.035 * CGFloat(ctx.level)
         holes = []
         // One hole per player (Kelvin, 2026-12-11), in front of where each one stands and sized to them. Someone
@@ -382,25 +387,29 @@ final class HoleInWallMode: GameMode {
             let free = stride(from: CGFloat(0.15), through: 0.85, by: 0.05).max { a, b in
                 (xs.map { abs($0 - a) }.min() ?? 1) < (xs.map { abs($0 - b) }.min() ?? 1)
             } ?? 0.5
-            spots.append((p.id, CGPoint(x: free, y: neckY), ctx.unit))
+            spots.append((p.id, visible.holding(CGPoint(x: free, y: neckY)), ctx.unit))
         }
         if spots.isEmpty { spots = [(-1, CGPoint(x: 0.5, y: 0.3), ctx.unit)] }
-        spots = Self.apart(spots, aspect: aspect, wide: template.points.values.map { abs($0.x) }.max() ?? 0.3)
+        spots = Self.apart(spots, aspect: aspect, wide: template.points.values.map { abs($0.x) }.max() ?? 0.3,
+                           visible: visible)
         holes = spots.map { Hole(playerID: $0.id, neck: $0.neck, segs: segs(neck: $0.neck, h: $0.h)) }
         // Sliding holes: a small step on stages 5 and 6, a big one from stage 7, a little more each round.
         slide = 0
         if ctx.level >= 4 {
             let step = ctx.unit * ((ctx.level >= 6 ? 0.34 : 0.22) + 0.015 * CGFloat(r)) / max(0.2, aspect)
             let xs = holes.map(\.neck.x)
-            let fitsRight = (xs.max() ?? 0.5) + step <= 0.9, fitsLeft = (xs.min() ?? 0.5) - step >= 0.1
+            let fitsRight = (xs.max() ?? 0.5) + step <= min(0.9, visible.maxX)
+            let fitsLeft = (xs.min() ?? 0.5) - step >= max(0.1, visible.minX)
             let dir: CGFloat = fitsRight && fitsLeft ? (Bool.random() ? 1 : -1) : (fitsRight ? 1 : -1)
-            slide = step * dir
+            // No room either way on the visible part: the holes stay put rather than slide into the crop.
+            slide = (fitsRight || fitsLeft) ? step * dir : 0
         }
     }
 
     /// Moves holes sideways, as little as possible, so that neighbors don't overlap into one big hole: each is
     /// about `wide` body heights to either side of its neck (plus the limb's thickness). Kept inside the screen.
-    private static func apart(_ spots: [(id: Int, neck: CGPoint, h: CGFloat)], aspect: CGFloat, wide: CGFloat) -> [(id: Int, neck: CGPoint, h: CGFloat)] {
+    private static func apart(_ spots: [(id: Int, neck: CGPoint, h: CGFloat)], aspect: CGFloat, wide: CGFloat,
+                              visible: CGRect) -> [(id: Int, neck: CGPoint, h: CGFloat)] {
         guard spots.count > 1 else { return spots }
         var list = spots.sorted { $0.neck.x < $1.neck.x }
         func half(_ i: Int) -> CGFloat { (wide + 0.07) * list[i].h / max(0.2, aspect) }
@@ -416,10 +425,11 @@ final class HoleInWallMode: GameMode {
                     moved = true
                 }
             }
-            // Back inside the screen, keeping the order.
+            // Back inside the part of the screen players can see, keeping the order.
             for i in list.indices {
                 let m = min(0.45, half(i))
-                list[i].neck.x = clamp(list[i].neck.x, m, 1 - m)
+                let lo = max(m, visible.minX), hi = min(1 - m, visible.maxX)
+                list[i].neck.x = hi >= lo ? clamp(list[i].neck.x, lo, hi) : clamp(list[i].neck.x, visible.minX, visible.maxX)
             }
             if !moved { break }
         }
@@ -450,12 +460,23 @@ final class HoleInWallMode: GameMode {
         return out
     }
 
+    func setFreeze(at secondsIntoRound: Double) { freezeAt = secondsIntoRound }
+
+    /// How far through the live part the snapshot was (1 at the planned end, less if skipped early).
+    private var freezeProgress: Double {
+        guard liveDuration > 0 else { return 1 }
+        return min(1, max(0, (min(freezeAt, telegraphDuration + liveDuration) - telegraphDuration) / liveDuration))
+    }
+
+    /// How far the holes had slid in the snapshot photo.
+    private var freezeShift: CGFloat { slide * CGFloat(smooth(freezeProgress / 0.7)) }
+
     /// The holes slide during the first 70% of the live part, then hold still so players can settle in.
     private func shift(_ phase: RoundPhase, _ progress: Double) -> CGFloat {
         switch phase {
         case .telegraph: return 0
         case .live: return slide * CGFloat(smooth(progress / 0.7))
-        case .frozen: return slide
+        case .frozen: return freezeShift
         }
     }
 
@@ -480,10 +501,10 @@ final class HoleInWallMode: GameMode {
             }
             // Your own hole if you have one, otherwise the nearest.
             let neck = pose[.neck] ?? pose.center
-            func at(_ h: Hole) -> CGPoint { CGPoint(x: h.neck.x + slide, y: h.neck.y) }
+            func at(_ h: Hole) -> CGPoint { CGPoint(x: h.neck.x + freezeShift, y: h.neck.y) }
             let own = holes.first(where: { $0.playerID == p.id })
             let hole = own ?? holes.min(by: { hdist(at($0), neck, aspect) < hdist(at($1), neck, aspect) })
-            let segs = (hole?.segs ?? []).map { $0.moved(slide) }
+            let segs = (hole?.segs ?? []).map { $0.moved(freezeShift) }
             var r = RoundResult()
             r.streakEligible = true
             var inside = 0, counted = 0
@@ -501,20 +522,28 @@ final class HoleInWallMode: GameMode {
                     bumped.append(part)
                 }
             }
-            // Every body part through the hole is worth a share of 10.
-            r.delta = counted == 0 ? 0 : Judge.scaled(CGFloat(inside) / CGFloat(counted), outOf: 10)
+            // Every body part through the hole is worth a share of 10. A part hidden from the camera earns
+            // nothing, so hiding a limb behind your back can't beat fitting it through the hole.
+            r.delta = parts.isEmpty ? 0 : Judge.scaled(CGFloat(inside) / CGFloat(parts.count), outOf: 10)
             if counted == 0 {
                 r.lines = [ScoreLine("Couldn't see your body", 0, symbol: "eye.slash.fill")]
             } else {
-                r.lines = [ScoreLine(bumped.isEmpty ? "Perfect fit" : "Through the hole", 10, symbol: "checkmark.circle.fill")]
-                r.lines += Judge.touchLines(bumped, lost: 10 - r.delta,
+                let hidden = parts.count - counted
+                // The lost points split between the parts that bumped and the parts that were hidden.
+                let shares = Judge.spread(10 - r.delta, weights: [CGFloat(bumped.count), CGFloat(hidden)])
+                r.lines = [ScoreLine(bumped.isEmpty && hidden == 0 ? "Perfect fit" : "Through the hole", 10,
+                                     symbol: "checkmark.circle.fill")]
+                r.lines += Judge.touchLines(bumped, lost: shares[0],
                                             by: Judge.Toucher(name: "The wall", verb: "bumped", symbol: "square.grid.3x2.fill"))
+                if hidden > 0 && shares[1] > 0 {
+                    r.lines.append(ScoreLine("Part of you was hidden", -shares[1], symbol: "eye.slash.fill"))
+                }
             }
-            if counted >= 4 && inside == counted {
+            if !parts.isEmpty && inside == parts.count {
                 r.clean = true
                 r.note = "Perfect fit!"
             } else {
-                r.note = inside * 2 >= counted ? "Squeezed through!" : "Bonk! Hit the wall!"
+                r.note = inside * 2 >= parts.count ? "Squeezed through!" : "Bonk! Hit the wall!"
             }
             out[p.id] = r
         }
@@ -557,10 +586,14 @@ final class LaserGridMode: GameMode {
     private var margin: CGFloat = 0.02
     private var upper = false
     private var hue = 0
+    private var visible = CGRect(x: 0, y: 0, width: 1, height: 1)
+    /// When the snapshot was taken, seconds after the telegraph started (the planned end unless skipped).
+    private var freezeAt: Double = .infinity
 
     func startRound(_ ctx: RoundContext) {
         aspect = ctx.aspect
         upper = ctx.upperBody
+        visible = ctx.visibleRect
         hue = ctx.level / 2
         let area = ctx.playArea
         lo = area.top
@@ -571,6 +604,7 @@ final class LaserGridMode: GameMode {
         telegraphDuration = max(1.8, 2.4 - 0.04 * Double(i)) + ctx.settings.tvDelay
         // The lasers fire on SNAP!, at the end of "Joooom" (Kelvin, 2026-12-11), a little sooner stage by stage.
         liveDuration = max(2.4, 3.8 - 0.1 * Double(i) - 0.05 * Double(r))
+        freezeAt = endTime
         // More beams and faster ones stage by stage; spinners from stage 3 (two from stage 7), blinkers from stage 5.
         let count = min(6, 2 + i / 3 + r / 2)
         let speedUp = 1 + CGFloat(i) * 0.08 + CGFloat(r) * 0.05
@@ -582,12 +616,12 @@ final class LaserGridMode: GameMode {
             if k < spinners {
                 b = Beam(motion: .spin, start: CGFloat.random(in: 0...(2 * .pi)),
                          speed: CGFloat.random(in: 0.5...0.85) * (1 + 0.04 * CGFloat(i)) * sign,
-                         pivot: CGPoint(x: CGFloat.random(in: 0.3...0.7), y: (lo + hi) / 2))
+                         pivot: visible.holding(CGPoint(x: CGFloat.random(in: 0.3...0.7), y: (lo + hi) / 2)))
             } else if Bool.random() {
-                b = Beam(motion: .horizontal, start: CGFloat.random(in: lo...hi),
+                b = Beam(motion: .horizontal, start: clamp(CGFloat.random(in: lo...hi), visible.minY, visible.maxY),
                          speed: CGFloat.random(in: 0.08...0.15) * ctx.hf * speedUp * sign, pivot: .zero)
             } else {
-                b = Beam(motion: .vertical, start: CGFloat.random(in: 0.05...0.95),
+                b = Beam(motion: .vertical, start: clamp(CGFloat.random(in: 0.05...0.95), visible.minX, visible.maxX),
                          speed: CGFloat.random(in: 0.07...0.13) * ctx.wf * speedUp * sign, pivot: .zero)
             }
             if k >= spinners && k < spinners + blinkers {
@@ -621,13 +655,17 @@ final class LaserGridMode: GameMode {
     }
 
     private var endTime: Double { telegraphDuration + liveDuration }
+    /// Where the beams were in the snapshot photo (the end, unless the round was skipped early).
+    private var judgeTime: Double { min(freezeAt, endTime) }
+
+    func setFreeze(at secondsIntoRound: Double) { freezeAt = secondsIntoRound }
 
     func items(phase: RoundPhase, progress: Double) -> [DrawItem] {
         let t: Double
         switch phase {
         case .telegraph: t = progress * telegraphDuration
         case .live: t = telegraphDuration + progress * liveDuration
-        case .frozen: t = endTime
+        case .frozen: t = judgeTime
         }
         // Only the emitters and dotted lines until the snap; the beams fire on SNAP!.
         return beams.map { .laser(seg($0, t: t), armed: phase != .telegraph && isOn($0, t), fire: phase == .frozen && isOn($0, t), hue: hue) }
@@ -635,7 +673,7 @@ final class LaserGridMode: GameMode {
 
     func judge(poses: [Int: Pose], outlines: [Int: [CGPoint]], players: [Player], settings: GameSettings) -> [Int: RoundResult] {
         // A blinking beam that is off at the snapshot can't zap anyone.
-        let finals = beams.filter { isOn($0, endTime) }.map { seg($0, t: endTime) }
+        let finals = beams.filter { isOn($0, judgeTime) }.map { seg($0, t: judgeTime) }
         let parts = BodyPart.scored(upperBodyOnly: upper)
         var out: [Int: RoundResult] = [:]
         for p in players {
@@ -804,8 +842,9 @@ final class MirrorMeMode: GameMode {
             let now = grade(s.score)
             r.hitPoints = s.off.compactMap { pose[$0] }
             r.goodPoints = pose.points.filter { !s.off.contains($0.key) }.map(\.value)
-            if second != nil {
-                // Each pose is worth 5.
+            if second != nil && onSecond {
+                // Each pose is worth 5. (Skipped before the switch, only the first pose was ever shown,
+                // so it is judged out of 10 below instead of against a pose nobody saw.)
                 let first = grade(firstScores[p.id] ?? 0)
                 r.delta = Judge.scaled(first, outOf: 5) + Judge.scaled(now, outOf: 5)
                 r.lines = [ScoreLine("First pose copied", Judge.scaled(first, outOf: 5), symbol: "figure.arms.open"),
@@ -866,6 +905,7 @@ final class PaintSplatMode: GameMode {
     /// Stage 7 on: the colors swap partway through (seconds into the live part).
     private var swapAt: Double?
     private var swapped = false
+    private var visible = CGRect(x: 0, y: 0, width: 1, height: 1)
 
     static let teamColors = [Color(red: 1.0, green: 0.3, blue: 0.35), Color(red: 0.15, green: 0.6, blue: 1.0)]
     static let teamNames = ["Red", "Blue"]
@@ -876,6 +916,7 @@ final class PaintSplatMode: GameMode {
 
     func startRound(_ ctx: RoundContext) {
         aspect = ctx.aspect
+        visible = ctx.visibleRect
         delay = ctx.seenDelay
         let i = ctx.level, r = ctx.round
         telegraphDuration = 2.4 + ctx.settings.tvDelay
@@ -893,7 +934,8 @@ final class PaintSplatMode: GameMode {
         drops = []
         for k in 0..<(count + inks) {
             let team = k >= count ? -1 : (solo ? (Double.random(in: 0...1) < 0.6 ? 0 : 1) : Int.random(in: 0...1))
-            drops.append(Drop(x: CGFloat.random(in: 0.08...0.92), spawn: Double.random(in: 0...(live - 1.2)),
+            drops.append(Drop(x: clamp(CGFloat.random(in: 0.08...0.92), visible.minX, visible.maxX),
+                              spawn: Double.random(in: 0...(live - 1.2)),
                               speed: CGFloat.random(in: 0.25...0.4) * speedUp, team: team,
                               wobble: Double.random(in: 0...6), popAt: nil))
         }
@@ -1050,9 +1092,11 @@ final class HotPotatoMode: GameMode {
     /// How often it landed on each player, and how often they got out from under it in time.
     private var landings: [Int: Int] = [:]
     private var escapes: [Int: Int] = [:]
+    private var visible = CGRect(x: 0, y: 0, width: 1, height: 1)
 
     func startRound(_ ctx: RoundContext) {
         aspect = ctx.aspect
+        visible = ctx.visibleRect
         look = HotItem(rawValue: ctx.level / 2) ?? .bomb
         delay = ctx.seenDelay
         let i = Double(ctx.level), r = Double(ctx.round)
@@ -1066,7 +1110,8 @@ final class HotPotatoMode: GameMode {
         let count = ctx.level >= 6 && ctx.players.count >= 2 ? 2 : 1
         let startY = max(radius + 0.03, ctx.avgHeadY - 0.2 * ctx.hf)
         potatoes = (0..<count).map { k in
-            Potato(at: CGPoint(x: count == 1 ? 0.5 : 0.35 + 0.3 * CGFloat(k), y: startY), nextHop: 0.3 + 0.45 * Double(k))
+            Potato(at: visible.holding(CGPoint(x: count == 1 ? 0.5 : 0.35 + 0.3 * CGFloat(k), y: startY)),
+                   nextHop: 0.3 + 0.45 * Double(k))
         }
         fuse = 1
         landings = [:]
@@ -1429,9 +1474,13 @@ final class TeamShapeMode: GameMode {
     /// Stage 5 on: how far (normalized x) the shape drifts sideways by the snapshot.
     private var drift: CGFloat = 0
     private var token = TeamShapeMode.tokens[0]
+    private var visible = CGRect(x: 0, y: 0, width: 1, height: 1)
+    /// When the snapshot was taken, seconds after the telegraph started (the planned end unless skipped).
+    private var freezeAt: Double = .infinity
 
     func startRound(_ ctx: RoundContext) {
         aspect = ctx.aspect
+        visible = ctx.visibleRect
         judged = false
         let i = ctx.level, r = ctx.round
         token = Self.tokens[max(0, min(4, i / 2))]
@@ -1441,13 +1490,16 @@ final class TeamShapeMode: GameMode {
         shape = pool.randomElement() ?? Self.shapes[0]
         telegraphDuration = max(2.4, 3.4 - 0.08 * Double(i)) + ctx.settings.tvDelay
         liveDuration = max(2.4, 3.6 - 0.1 * Double(i) - 0.05 * Double(r))
+        freezeAt = telegraphDuration + liveDuration
         let u = ctx.unit
         let wHU = u * (0.55 + 0.45 * CGFloat(n - 1)), hHU = u * (ctx.upperBody ? 0.5 : 0.85)
         let xs = ctx.poses.map(\.center.x)
         let cx = xs.isEmpty ? 0.5 : xs.reduce(0, +) / CGFloat(xs.count)
         let cy = ctx.upperBody ? ctx.avgHeadY + hHU * 0.35 : (ctx.avgHeadY + ctx.avgFootY) / 2
         let w = min(0.9, wHU / aspect), h = min(0.9, hHU)
-        let origin = CGPoint(x: clamp(cx - w / 2, 0.05, 0.95 - w), y: clamp(cy - h / 2, 0.04, 0.96 - h))
+        // The whole shape inside the part of the picture on screen, so no coin sits in the crop.
+        let origin = CGPoint(x: clamp(cx - w / 2, max(0.05, visible.minX), min(0.95 - w, visible.maxX - w)),
+                             y: clamp(cy - h / 2, max(0.04, visible.minY), min(0.96 - h, visible.maxY - h)))
         // Smaller, closer coins stage by stage.
         dotR = clamp(u * 0.045 * (1 - 0.03 * CGFloat(i)), 0.012, 0.06)
         let spacing = dotR * (i >= 7 ? 2.25 : 2.6)
@@ -1469,17 +1521,27 @@ final class TeamShapeMode: GameMode {
         drift = 0
         if i >= 4 {
             let step = u * (0.2 + 0.03 * CGFloat(i - 4)) / max(0.2, aspect)
-            let fitsRight = origin.x + w + step <= 0.97, fitsLeft = origin.x - step >= 0.03
+            let fitsRight = origin.x + w + step <= min(0.97, visible.maxX)
+            let fitsLeft = origin.x - step >= max(0.03, visible.minX)
             let dir: CGFloat = fitsRight && fitsLeft ? (Bool.random() ? 1 : -1) : (fitsRight ? 1 : -1)
             drift = (fitsRight || fitsLeft) ? step * dir : 0
         }
+    }
+
+    func setFreeze(at secondsIntoRound: Double) { freezeAt = secondsIntoRound }
+
+    /// How far the shape had drifted in the snapshot photo (the full drift, unless skipped early).
+    private var freezeOffset: CGFloat {
+        guard liveDuration > 0 else { return drift }
+        let p = min(1, max(0, (min(freezeAt, telegraphDuration + liveDuration) - telegraphDuration) / liveDuration))
+        return drift * CGFloat(smooth(p / 0.75))
     }
 
     private func offset(_ phase: RoundPhase, _ progress: Double) -> CGFloat {
         switch phase {
         case .telegraph: return 0
         case .live: return drift * CGFloat(smooth(progress / 0.75))
-        case .frozen: return drift
+        case .frozen: return freezeOffset
         }
     }
 
@@ -1494,7 +1556,7 @@ final class TeamShapeMode: GameMode {
         // Each dot goes to whoever covers it most closely (a joint, or the edge of their outline).
         var owner: [Int?] = Array(repeating: nil, count: dots.count)
         for (k, d0) in dots.enumerated() {
-            let d = CGPoint(x: d0.x + drift, y: d0.y)
+            let d = CGPoint(x: d0.x + freezeOffset, y: d0.y)
             var best = CGFloat.infinity
             for (id, pose) in poses {
                 for j in pose.points.values {
@@ -1527,7 +1589,7 @@ final class TeamShapeMode: GameMode {
             let own = min(r.delta, Int((4 * personal).rounded()))
             r.lines = [ScoreLine("Team shape \(Int(filled * 100))% full", r.delta - own, symbol: "person.3.fill"),
                        ScoreLine("You covered \(mine.count) \(ArtName.of(token).lowercased())\(mine.count == 1 ? "" : "s")", own, art: token)]
-            r.goodPoints = mine.map { CGPoint(x: dots[$0].x + drift, y: dots[$0].y) }
+            r.goodPoints = mine.map { CGPoint(x: dots[$0].x + freezeOffset, y: dots[$0].y) }
             r.clean = filled >= 0.85
             r.note = r.clean ? "Shape nailed!" : "\(Int(filled * 100))% filled"
             out[p.id] = r
@@ -1726,10 +1788,14 @@ final class BossBattleMode: GameMode {
     private var aspect: CGFloat = 16.0 / 9.0
     private var upper = false
     private var defeatedThisRound = false
+    private var visible = CGRect(x: 0, y: 0, width: 1, height: 1)
+    /// When the snapshot was taken, seconds after the telegraph started (the planned end unless skipped).
+    private var freezeAt: Double = .infinity
 
     func startRound(_ ctx: RoundContext) {
         aspect = ctx.aspect
         upper = ctx.upperBody
+        visible = ctx.visibleRect
         delay = ctx.seenDelay
         defeatedThisRound = false
         let i = ctx.level, r = ctx.round
@@ -1742,10 +1808,12 @@ final class BossBattleMode: GameMode {
         }
         telegraphDuration = max(2.0, 2.6 - 0.04 * Double(i)) + ctx.settings.tvDelay
         liveDuration = max(2.6, 4.0 - 0.1 * Double(i) - 0.08 * Double(r))
+        freezeAt = telegraphDuration + liveDuration
         let u = ctx.unit
         let (top, bottom) = ctx.playArea
         bossSize = clamp(u * (0.42 + (i >= 7 ? 0.08 : 0)), 0.12, 0.36)
-        bossAt = CGPoint(x: 0.5, y: max(bossSize / 2 + 0.02, top - bossSize * 0.2))
+        bossAt = CGPoint(x: clamp(0.5, visible.minX, visible.maxX),
+                         y: max(bossSize / 2 + 0.02, top - bossSize * 0.2))
         weakR = clamp(u * 0.06 * (i >= 5 ? 1 - 0.05 * CGFloat(i - 4) : 1), 0.02, 0.07)
         // Weak spots within arm's reach of each player; from stage 5 they circle.
         spots = []
@@ -1757,7 +1825,8 @@ final class BossBattleMode: GameMode {
             let base = anchor?.shoulderMid ?? CGPoint(x: CGFloat.random(in: 0.25...0.75), y: (top + bottom) / 2)
             let a = CGFloat.random(in: (.pi * 1.1)...(.pi * 1.9))  // Upward half circle.
             let d = u * CGFloat.random(in: 0.3...0.45)
-            let c = CGPoint(x: clamp(base.x + cos(a) * d / aspect, 0.06, 0.94), y: clamp(base.y + sin(a) * d, top, bottom - 0.05))
+            let c = visible.holding(CGPoint(x: clamp(base.x + cos(a) * d / aspect, 0.06, 0.94),
+                                            y: clamp(base.y + sin(a) * d, top, bottom - 0.05)))
             spots.append(WeakSpot(center: c, orbit: orbit, spin: Double.random(in: 1.6...2.6) * (Bool.random() ? 1 : -1),
                                   phase: Double.random(in: 0...6), hitBy: nil, hitAt: nil))
         }
@@ -1790,12 +1859,20 @@ final class BossBattleMode: GameMode {
         return CGPoint(x: s.center.x + CGFloat(cos(a)) * s.orbit / aspect, y: s.center.y + CGFloat(sin(a)) * s.orbit)
     }
 
+    func setFreeze(at secondsIntoRound: Double) { freezeAt = secondsIntoRound }
+
+    /// Seconds into the live part when the snapshot was taken (the end, unless skipped early).
+    private var freezeLive: Double {
+        min(liveDuration, max(0, min(freezeAt, telegraphDuration + liveDuration) - telegraphDuration))
+    }
+
     private func zone(_ k: Int, _ phase: RoundPhase, _ progress: Double) -> CGRect {
         let f: CGFloat
         switch phase {
         case .telegraph: f = 0
         case .live: f = CGFloat(smooth(progress / 0.8))
-        case .frozen: f = 1
+        // Where the zone had slid to in the photo, not where it would have finished.
+        case .frozen: f = CGFloat(smooth(liveDuration > 0 ? freezeLive / liveDuration / 0.8 : 1))
         }
         return zones[k].offsetBy(dx: slides[k] * f, dy: 0)
     }
@@ -1826,7 +1903,7 @@ final class BossBattleMode: GameMode {
         let charge = phase == .live ? progress : (phase == .frozen ? 1 : 0)
         var out: [DrawItem] = [.boss(center: bossAt, size: bossSize, hp: maxHP > 0 ? hp / maxHP : 0, level: bossNumber,
                                      hurt: phase == .live && liveT < hurtUntil, charge: charge, sprite: look.sprite)]
-        let t = phase == .live ? progress * liveDuration : (phase == .frozen ? liveDuration : 0)
+        let t = phase == .live ? progress * liveDuration : (phase == .frozen ? freezeLive : 0)
         for s in spots {
             out.append(.weakPoint(center: s.hitAt ?? spotAt(s, t), radius: weakR, hit: s.hitBy != nil, solid: phase != .telegraph))
         }
