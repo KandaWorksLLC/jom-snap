@@ -67,7 +67,10 @@ final class GameEngine: ObservableObject {
         didSet {
             settings.save()
             if oldValue.tabletopOrientation != settings.tabletopOrientation { DispatchQueue.main.async { OrientationLock.refresh() } }
-            if (oldValue.camera != settings.camera || oldValue.mirrorView != settings.mirrorView || oldValue.cameraRotation != settings.cameraRotation), cameraStarted { camera.start(settings.camera, mirror: settings.mirrorView, rotation: settings.cameraRotation) }
+            if (oldValue.camera != settings.camera || oldValue.mirrorView != settings.mirrorView || oldValue.cameraRotation != settings.cameraRotation), cameraStarted {
+                camera.start(settings.camera, mirror: settings.mirrorView, rotation: settings.cameraRotation)
+                expectFrames()
+            }
         }
     }
 
@@ -75,6 +78,12 @@ final class GameEngine: ObservableObject {
     private let camera = CameraManager()
     private let tracker = Tracker()
     private let judgeQueue = DispatchQueue(label: "jomsnap.judge", qos: .userInitiated)
+    /// Finding bodies in camera frames runs here, off the main thread; one frame at a time, and
+    /// frames that arrive while it is busy are dropped rather than queued up stale.
+    private let poseQueue = DispatchQueue(label: "jomsnap.poses", qos: .userInteractive)
+    private let poseRequest = VNDetectHumanBodyPoseRequest()
+    private var poseBusy = false
+    private var frameCount = 0
     private let faceQueue = DispatchQueue(label: "jomsnap.faces", qos: .utility)
     private var timer: Timer?
     private var booted = false
@@ -92,12 +101,53 @@ final class GameEngine: ObservableObject {
     /// Statue Tag: whether the music was last stopped for a freeze.
     private var musicFrozen = false
     private var judging = false
+    /// Goes up whenever a round's judging is thrown away (menu, new players, new match...), so a slow
+    /// judging pass that finishes afterwards can't score a round nobody is playing any more.
+    private var judgingGeneration = 0
+    /// What the snapshot being judged was captured with, so the points come from that round's game,
+    /// players and settings even if something changes while judging runs. Nil once it has finished:
+    /// whichever of the judging pass and the 3-second timeout gets there first uses it up.
+    private var pendingJudging: JudgingContext?
+    /// Goes up whenever the people on "Who's playing?" change under the face checks, so a face found
+    /// for someone who has left (or whose slot number now means someone else) is thrown away.
+    private var faceGeneration = 0
+    /// When the last camera frame we accepted was captured (CACurrentMediaTime). Frames that arrive
+    /// too old are dropped in `ingest`, so this also says whether the camera picture is still alive.
+    private var lastFrameAt: Double = 0
+    /// The lost-camera watchdog waits until this time after a round starts or the game resumes, so the
+    /// camera gets a moment to deliver its first frame before anyone calls it lost.
+    private var frameGraceUntil: Double = 0
+    /// When the current match started, so the winner and the stars only count players who were
+    /// actually seen during it (someone who walked off long ago keeps their slot, just not the crown).
+    private var matchStartedAt: Double = 0
+    /// The camera, mirror and upper-body choices from before tabletop mode forced its own, put back
+    /// when the TV comes back. Kept in memory only: across a relaunch there is nothing to put back.
+    private var preTabletop: (camera: CameraChoice, mirror: Bool, upperBody: Bool)?
+    /// A tabletop/TV switch asked for mid-round, applied when the round reaches a calm screen, so the
+    /// camera and scoring don't change under the players while they are dodging.
+    private var pendingTabletop: Bool?
+
+    /// Everything one snapshot's judging needs, captured when the shutter fell.
+    private struct JudgingContext {
+        let generation: Int
+        let mode: GameMode
+        let settings: GameSettings
+        /// The players as they were at the snap: who `judge` scores. Points are then added to the
+        /// live players with the same slot numbers.
+        let players: [Player]
+        let poses: [Int: Pose]
+        let image: CGImage
+        let round: Int
+        let title: String
+    }
 
     private init() {
         settings = GameSettings.load()
     }
 
-    var elapsed: Double { clock - phaseStart }
+    /// Never negative: resuming shifts `phaseStart`, and a clock read just before that must not
+    /// hand a game a negative time.
+    var elapsed: Double { max(0, clock - phaseStart) }
 
     var phaseDuration: Double {
         switch phase {
@@ -123,8 +173,16 @@ final class GameEngine: ObservableObject {
         UIApplication.shared.isIdleTimerDisabled = true
         _ = SoundFX.shared
         if settings.tabletop == tvConnected { setTabletop(!tvConnected) }
-        camera.onFrame = { [weak self] image, poses, light in
-            DispatchQueue.main.async { self?.ingest(image, poses, light) }
+        camera.onFrame = { [weak self] image, capturedAt in
+            self?.frameArrived(image, capturedAt: capturedAt)
+        }
+        // A phone call or another app taking the camera pauses the round instead of freezing it;
+        // when the camera comes back the session restarts and the players resume when ready.
+        camera.onInterruption = { [weak self] ended in
+            DispatchQueue.main.async { self?.cameraInterruption(ended: ended) }
+        }
+        camera.onRuntimeError = { [weak self] in
+            DispatchQueue.main.async { self?.cameraRuntimeError() }
         }
         // Heat guard: the phone's thermal state, plus the camera's own pressure reading.
         camera.onPressure = { [weak self] level in
@@ -154,14 +212,12 @@ final class GameEngine: ObservableObject {
         SoundFX.shared.good()
         switch AVCaptureDevice.authorizationStatus(for: .video) {
         case .authorized:
-            startCamera()
-            startIdentify()
+            if startCamera() { startIdentify() }
         case .notDetermined:
             AVCaptureDevice.requestAccess(for: .video) { ok in
                 DispatchQueue.main.async {
                     if ok {
-                        self.startCamera()
-                        self.startIdentify()
+                        if self.startCamera() { self.startIdentify() }
                     } else {
                         self.enter(.needsCamera)
                     }
@@ -180,25 +236,134 @@ final class GameEngine: ObservableObject {
         tracker.reset()
         players = []
         refindLooks = [:]
+        invalidateJudging()
+        invalidateFaceWork()
+        lockCount += 1
         camera.stop()
         cameraStarted = false
+        // The title screen doesn't need the screen kept awake; starting again turns that back on.
+        UIApplication.shared.isIdleTimerDisabled = false
         enter(.title)
     }
 
-    private func startCamera() {
+    /// Turns the camera on. False (and the "camera access needed" screen) when permission is
+    /// refused, so nobody starts a game on a picture that will never arrive. A camera that can't
+    /// be opened for another reason shows up as no frames arriving (see `expectFrames`).
+    @discardableResult
+    private func startCamera() -> Bool {
+        let permission = AVCaptureDevice.authorizationStatus(for: .video)
+        guard permission == .authorized || permission == .notDetermined else {
+            enter(.needsCamera)
+            return false
+        }
+        UIApplication.shared.isIdleTimerDisabled = true
+        guard camera.start(settings.camera, mirror: settings.mirrorView, rotation: settings.cameraRotation) else {
+            enter(.needsCamera)
+            return false
+        }
         cameraStarted = true
+        expectFrames()
+        return true
+    }
+
+    /// After the camera is (re)started, frames should follow within a few seconds. If none do,
+    /// the camera couldn't be opened: say so instead of leaving everyone looking at a frozen
+    /// picture or an empty "Who's playing?" screen.
+    private func expectFrames() {
+        let stamp = lastFrameAt
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+            guard let self, self.cameraStarted, self.phase != .title, self.phase != .needsCamera,
+                  self.lastFrameAt <= stamp else { return }
+            Diagnostics.log("Camera started but no frames arrived")
+            self.enter(.needsCamera)
+        }
+    }
+
+    /// The camera was taken away (a call, another app) or given back. Losing it mid-round pauses
+    /// the game with a note; the camera restarts its own session when the interruption ends, and
+    /// the players resume when ready.
+    private func cameraInterruption(ended: Bool) {
+        if ended {
+            guard cameraStarted else { return }
+            showToast("Camera is back!")
+            expectFrames()
+        } else if cameraStarted {
+            if phase.inRound { pause(by: "a camera interruption") }
+            showToast("Camera interrupted — paused.")
+        }
+    }
+
+    /// The camera session hit an error it couldn't fix itself: pause the round and start it again.
+    private func cameraRuntimeError() {
+        guard cameraStarted else { return }
+        if phase.inRound { pause(by: "a camera problem") }
+        showToast("Camera problem — paused.")
         camera.start(settings.camera, mirror: settings.mirrorView, rotation: settings.cameraRotation)
+        expectFrames()
+    }
+
+    /// A camera frame arrived (on the main queue) with the time it was taken. Bodies are found
+    /// off the main thread; while that runs, newer frames are dropped, not queued, so the game
+    /// never tracks where people were a moment ago.
+    private func frameArrived(_ image: CGImage, capturedAt: Double) {
+        guard !poseBusy, CACurrentMediaTime() - capturedAt <= 0.35 else { return }
+        poseBusy = true
+        frameCount += 1
+        let wantLight = frameCount % 15 == 0
+        poseQueue.async { [weak self] in
+            guard let self else { return }
+            let poses = Self.detectPoses(image, request: self.poseRequest)
+            let light = wantLight ? Self.lightLevel(image) : nil
+            DispatchQueue.main.async {
+                self.poseBusy = false
+                self.ingest(image, poses, light, capturedAt: capturedAt)
+            }
+        }
+    }
+
+    /// The bodies in one frame, biggest first (at most 6), in the frame's own coordinates.
+    private static func detectPoses(_ image: CGImage, request: VNDetectHumanBodyPoseRequest) -> [Pose] {
+        let handler = VNImageRequestHandler(cgImage: image, orientation: .up, options: [:])
+        do {
+            try handler.perform([request])
+        } catch {
+            return []
+        }
+        var poses = (request.results ?? []).compactMap { Pose(observation: $0) }
+        poses.sort { $0.height > $1.height }
+        return Array(poses.prefix(6))
+    }
+
+    /// Rough average brightness (0...1) of a frame, from a tiny copy of it. Only asked for every
+    /// 15 frames, for the "too dark" hint.
+    private static func lightLevel(_ image: CGImage) -> Double {
+        let w = 48, h = 27
+        var pixels = [UInt8](repeating: 0, count: w * h * 4)
+        guard let ctx = CGContext(data: &pixels, width: w, height: h, bitsPerComponent: 8,
+                                  bytesPerRow: w * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return 1 }
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        var total = 0.0
+        for i in stride(from: 0, to: pixels.count, by: 4) {
+            total += 0.299 * Double(pixels[i]) + 0.587 * Double(pixels[i + 1]) + 0.114 * Double(pixels[i + 2])
+        }
+        return total / Double(w * h) / 255.0
     }
 
     // MARK: - Frames
 
-    private func ingest(_ image: CGImage, _ poses: [Pose], _ light: Double?) {
+    private func ingest(_ image: CGImage, _ poses: [Pose], _ light: Double?, capturedAt: Double) {
+        // A frame that took too long to get here shows where people were, not where they are:
+        // tracking or judging it would score the past. The watchdog notices if this keeps happening.
+        guard CACurrentMediaTime() - capturedAt <= 0.35 else { return }
+        lastFrameAt = capturedAt
         if phase == .snapshot || phase == .reveal {
             // Keep the frozen frame on screen; still track people.
         }
         liveFrame = image
         if let light { lightLevel = light }
-        let now = CACurrentMediaTime()
+        // Bodies are stamped with when the picture was taken, so "last seen" means seen, not delivered.
+        let now = capturedAt
         // Only "Who's playing?" takes new people (up to 8 at once, so onlookers can't use up the 4 places
         // before the players are found). After that the players are locked.
         let identifying = phase == .identify
@@ -210,6 +375,9 @@ final class GameEngine: ObservableObject {
         if phase == .identify {
             tracker.prune(maxMissed: 45)  // about 1.5 s of frames
             let ids = Set(tracker.tracks.keys)
+            // Someone left: a face check still running for them must not land on whoever takes
+            // their slot number next.
+            if list.contains(where: { !ids.contains($0.id) }) { invalidateFaceWork() }
             list.removeAll { !ids.contains($0.id) }
             // A slot number can be reused by a different person, so forget face data for slots that left.
             for id in Set(setupPrints.keys).subtracting(ids) { setupPrints[id] = nil }
@@ -222,7 +390,7 @@ final class GameEngine: ObservableObject {
         }
         for i in list.indices {
             if let tr = tracker.tracks[list[i].id] {
-                let fresh = now - tr.lastSeen < 0.5
+                let fresh = now - tr.lastSeen < Tracker.poseFreshness
                 list[i].pose = fresh ? tr.pose : nil
                 list[i].lastSeen = tr.lastSeen
                 list[i].isAway = now - tr.lastSeen > 10
@@ -231,6 +399,21 @@ final class GameEngine: ObservableObject {
             }
         }
         players = list
+    }
+
+    /// Throws away any judging still running: its result belongs to a round that is over.
+    private func invalidateJudging() {
+        judgingGeneration += 1
+        judging = false
+        pendingJudging = nil
+    }
+
+    /// Throws away face checks still running for "Who's playing?", and frees their busy flags so the
+    /// next check can start straight away (the thrown-away one won't clear them when it lands).
+    private func invalidateFaceWork() {
+        faceGeneration += 1
+        faceBusy = false
+        photoBusy = false
     }
 
     // MARK: - Main loop
@@ -259,6 +442,13 @@ final class GameEngine: ObservableObject {
 
         if isPaused {
             if anyFired(.handsUp, hold: 1.0) { resume() }
+            return
+        }
+        // No camera picture for over a second mid-round: pause with a note instead of letting the
+        // round run on blind and judging a picture from before it went missing.
+        if (phase == .telegraph || phase == .live), lastFrameAt > 0, now - lastFrameAt > 1, now > frameGraceUntil {
+            pause(by: "a lost camera picture")
+            showToast("Lost the camera picture — paused.")
             return
         }
         // Body controls belong to the main player only, and only between rounds, so nobody pauses or
@@ -327,7 +517,11 @@ final class GameEngine: ObservableObject {
             }
             if elapsed >= phaseDuration { takeSnapshot() }
         case .snapshot:
-            if elapsed > 3 && judging { judging = false; finishJudging(outlines: [:], poses: [:], image: liveFrame) }
+            // Judging is taking too long: score the captured poses without outlines rather than
+            // holding everyone on the frozen picture. The slow pass is dropped when it lands.
+            if elapsed > 3, judging, let pending = pendingJudging {
+                finishJudging(outlines: [:], poses: pending.poses, context: pending)
+            }
         case .reveal:
             if elapsed >= phaseDuration { showScoreboard() }
         case .scoreboard:
@@ -353,6 +547,10 @@ final class GameEngine: ObservableObject {
             pointerNeedsRelease = true
         }
         updateMusic()
+        // A TV/tabletop switch asked for mid-round lands now that the round is over.
+        if let pending = pendingTabletop, [.scoreboard, .setup, .identify, .results, .title].contains(p) {
+            applyTabletop(pending)
+        }
     }
 
     // MARK: - Music
@@ -554,6 +752,7 @@ final class GameEngine: ObservableObject {
         faceTooClose = false
         refindLooks = [:]
         lockCount += 1
+        invalidateFaceWork()
         players = list
         Diagnostics.log("Players locked: \(list.count)")
         SoundFX.shared.chime()
@@ -577,6 +776,8 @@ final class GameEngine: ObservableObject {
         lastPhotoAt = 0
         refindLooks = [:]
         lockCount += 1
+        invalidateJudging()
+        invalidateFaceWork()
         enter(.identify)
     }
 
@@ -623,9 +824,12 @@ final class GameEngine: ObservableObject {
         lastFaceScan = now
         faceBusy = true
         let beat = noPictures
+        let generation = faceGeneration
         faceQueue.async {
             let finds = VisionJobs.captureFaces(image: image, poses: poses, beat: beat)
             DispatchQueue.main.async {
+                // The people changed while this ran: its finds belong to old slot numbers.
+                guard generation == self.faceGeneration else { return }
                 self.faceBusy = false
                 let printsBefore = self.setupPrints.mapValues(\.count)
                 self.apply(finds)
@@ -706,16 +910,20 @@ final class GameEngine: ObservableObject {
         lastPhotoAt = now
         let va = frameAspect
         let beat = noPictures
+        let generation = faceGeneration
         camera.capturePhoto { [weak self] image in
             guard let self else { return }
             guard let image else {
-                DispatchQueue.main.async { self.photoBusy = false }
+                DispatchQueue.main.async { if generation == self.faceGeneration { self.photoBusy = false } }
                 return
             }
             let mapped = Self.photoPoses(poses, videoAspect: va, photo: image)
             self.faceQueue.async {
                 let finds = VisionJobs.captureFaces(image: image, poses: mapped, beat: beat)
                 DispatchQueue.main.async {
+                    // The people changed while the still was taken: don't match its faces to
+                    // whoever holds those slot numbers now.
+                    guard generation == self.faceGeneration else { return }
                     self.photoBusy = false
                     self.apply(finds)
                 }
@@ -806,11 +1014,15 @@ final class GameEngine: ObservableObject {
         for p in activePlayers { if let pose = p.pose { poses[p.id] = pose } }
         guard poses.count >= 2 else { return }
         identityBusy = true
+        let lock = lockCount
         faceQueue.async {
             let faces = VisionJobs.faceSignatures(image: image, poses: poses)
             let swaps = IdentityCheck.swaps(faces: faces, refs: refs)
             DispatchQueue.main.async {
                 self.identityBusy = false
+                // Players were locked or unlocked while this ran: slot numbers may mean other
+                // people now, so swapping tracks would mix up the wrong scores.
+                guard lock == self.lockCount else { return }
                 for (a, b) in swaps { self.tracker.swap(a, b) }
             }
         }
@@ -978,7 +1190,7 @@ final class GameEngine: ObservableObject {
     private func refind(_ now: Double) {
         guard !refindBusy, now - lastRefind > 0.6 * heatFactor, let image = liveFrame,
               FaceRecognizer.shared.isAvailable else { return }
-        let missing = Set(players.filter { now - $0.lastSeen > 0.5 }.map(\.id))
+        let missing = Set(players.filter { now - $0.lastSeen > Tracker.poseFreshness }.map(\.id))
         let bodies = tracker.unassigned
         guard !missing.isEmpty, !bodies.isEmpty else { return }
         // Every locked player's faces: a face that could be someone already playing must not count.
@@ -1105,6 +1317,7 @@ final class GameEngine: ObservableObject {
         items = []
         snapshot = nil
         isPaused = false
+        invalidateJudging()
         resetPointer()
         showingStages = false
         menuPage = 0
@@ -1330,6 +1543,9 @@ final class GameEngine: ObservableObject {
         holds = [:]
         showingStages = false
         menuPage = 0
+        invalidateJudging()
+        invalidateFaceWork()
+        lockCount += 1
         enter(.identify)
     }
 
@@ -1381,6 +1597,8 @@ final class GameEngine: ObservableObject {
         snapshot = nil
         round = 0
         totalRounds = settings.roundsPerMatch
+        invalidateJudging()
+        matchStartedAt = CACurrentMediaTime()
         mode = lastKind.make()
         items = []
         banner = mode.kind.title
@@ -1388,12 +1606,24 @@ final class GameEngine: ObservableObject {
         if settings.announcer { SoundFX.shared.say("\(mode.kind.title)! Get ready!") }
     }
 
+    /// The part of the camera picture actually on the screen players watch (the picture fills the
+    /// screen and its edges may be cropped), in camera-picture units. The same crop `screenPoint`
+    /// undoes: the picture stands `h` screen-heights tall, so this much of it shows.
+    private var visibleRect: CGRect {
+        let a = max(0.2, frameAspect), v = max(0.2, viewAspect)
+        let h = max(1, v / a)
+        let vw = min(1, v / (h * a)), vh = min(1, 1 / h)
+        return CGRect(x: (1 - vw) / 2, y: (1 - vh) / 2, width: vw, height: vh)
+    }
+
     private func startRound() {
         snapshot = nil
         musicFrozen = false
+        frameGraceUntil = CACurrentMediaTime() + 1
         let inMode = isParty ? round % partyRoundsEach : round
-        let ctx = RoundContext(round: inMode, roundsInMode: isParty ? partyRoundsEach : totalRounds, players: activePlayers,
+        var ctx = RoundContext(round: inMode, roundsInMode: isParty ? partyRoundsEach : totalRounds, players: activePlayers,
                                settings: settings, level: stage.kind == mode.kind ? stage.index : 0, aspect: frameAspect)
+        ctx.visibleRect = visibleRect
         mode.startRound(ctx)
         items = mode.items(phase: .telegraph, progress: 0)
         banner = mode.banner(phase: .telegraph)
@@ -1402,7 +1632,17 @@ final class GameEngine: ObservableObject {
     }
 
     private func takeSnapshot() {
-        guard let image = liveFrame else { return }
+        // No fresh picture to judge: pause with a note rather than hanging in the live part or
+        // scoring a picture from before the camera went missing.
+        guard let image = liveFrame, CACurrentMediaTime() - lastFrameAt <= 1 else {
+            pause(by: "a lost camera picture")
+            showToast("Lost the camera picture — paused.")
+            return
+        }
+        // Tell the game exactly when the shutter fell, counted from the round's start, before the
+        // phase changes: games that move things on a schedule freeze them at this moment.
+        let intoRound = (phase == .live ? mode.telegraphDuration : 0) + elapsed
+        mode.setFreeze(at: min(max(0, intoRound), mode.telegraphDuration + mode.liveDuration))
         enter(.snapshot)
         // "SNAP!" now slams in along the bottom (JomSnapLayer), so only a game's own word ("BOOM!") goes on top.
         let call = mode.banner(phase: .frozen)
@@ -1417,7 +1657,12 @@ final class GameEngine: ObservableObject {
         snapshot = Snapshot(image: image, items: items, poses: poses, results: [:], title: "")
         let needsOutlines = mode.needsOutlines
         let needsFaces = mode.needsFaces
-        let mode = self.mode
+        // Capture the round as it is now: judging runs behind the scenes, and the points must come
+        // from this game, these players and these settings, whatever happens meanwhile.
+        judgingGeneration += 1
+        let context = JudgingContext(generation: judgingGeneration, mode: mode, settings: settings,
+                                     players: activePlayers, poses: poses, image: image, round: round, title: modeTitle)
+        pendingJudging = context
         let refs = FaceRecognizer.shared.isAvailable && poses.count >= 2 ? identityRefs() : [:]
         judging = true
         judgeQueue.async {
@@ -1438,18 +1683,22 @@ final class GameEngine: ObservableObject {
             let outlines = needsOutlines ? VisionJobs.personOutlines(pass: pass, poses: poses) : [:]
             let faces = needsFaces ? VisionJobs.readFaces(pass: pass, poses: poses) : [:]
             DispatchQueue.main.async {
-                guard self.judging else { return }
-                self.judging = false
+                // Dropped if the round was thrown away meanwhile, or the timeout already scored it.
+                guard self.pendingJudging?.generation == context.generation else { return }
                 for (x, y) in swaps { self.tracker.swap(x, y) }
-                if needsFaces { mode.setFaces(faces) }
-                self.finishJudging(outlines: outlines, poses: poses, image: image)
+                if needsFaces { context.mode.setFaces(faces) }
+                self.finishJudging(outlines: outlines, poses: poses, context: context)
             }
         }
     }
 
-    private func finishJudging(outlines: [Int: [CGPoint]], poses: [Int: Pose], image: CGImage?) {
-        guard let image else { nextRound(); return }
-        var results = mode.judge(poses: poses, outlines: outlines, players: activePlayers, settings: settings)
+    private func finishJudging(outlines: [Int: [CGPoint]], poses: [Int: Pose], context: JudgingContext) {
+        // Only the first finisher (the judging pass or its timeout) scores, and only while its
+        // round is still the round being played.
+        guard pendingJudging?.generation == context.generation, context.generation == judgingGeneration else { return }
+        judging = false
+        pendingJudging = nil
+        var results = context.mode.judge(poses: poses, outlines: outlines, players: context.players, settings: context.settings)
         var anyHit = false
         for i in players.indices {
             let id = players[i].id
@@ -1487,8 +1736,8 @@ final class GameEngine: ObservableObject {
             players[i].lastDelta = r.total
             results[id] = r
         }
-        items = mode.items(phase: .frozen, progress: 1)
-        let snap = Snapshot(image: image, items: items, poses: poses, results: results, title: "\(modeTitle) · Round \(round + 1)")
+        items = context.mode.items(phase: .frozen, progress: 1)
+        let snap = Snapshot(image: context.image, items: items, poses: poses, results: results, title: "\(context.title) · Round \(context.round + 1)")
         snapshot = snap
         snapshots.append(snap)
         if snapshots.count > 30 { snapshots.removeFirst() }
@@ -1496,10 +1745,10 @@ final class GameEngine: ObservableObject {
         banner = ""
         if anyHit {
             SoundFX.shared.hit()
-            if settings.announcer { SoundFX.shared.say(["Ouch!", "Oops!", "Gotcha!"].randomElement()!) }
+            if context.settings.announcer { SoundFX.shared.say(["Ouch!", "Oops!", "Gotcha!"].randomElement()!) }
         } else {
             SoundFX.shared.chime()
-            if settings.announcer { SoundFX.shared.say("Clean!") }
+            if context.settings.announcer { SoundFX.shared.say("Clean!") }
         }
     }
 
@@ -1562,9 +1811,17 @@ final class GameEngine: ObservableObject {
     /// Stars earned in the match that just ended (not in Party mode).
     @Published private(set) var lastStars: Int?
 
+    /// Players who were actually here for the match: seen since it started and not gone for over
+    /// half a minute at the end. Someone who walked off keeps their slot and score on the results
+    /// screen, but can't be crowned winner or earn the stage its stars from the sofa.
+    var presentForResults: [Player] {
+        let now = CACurrentMediaTime()
+        return players.filter { $0.lastSeen >= matchStartedAt && now - $0.lastSeen <= 30 }
+    }
+
     /// 3 stars when the best player averages 7 or more a round, 2 for 4 or more, otherwise 1.
     private func rateMatch() -> Int {
-        let best = players.map(\.score).max() ?? 0
+        let best = presentForResults.map(\.score).max() ?? 0
         let perRound = Double(best) / Double(max(1, totalRounds))
         return perRound >= 7 ? 3 : (perRound >= 4 ? 2 : 1)
     }
@@ -1584,6 +1841,7 @@ final class GameEngine: ObservableObject {
         items = []
         snapshot = nil
         isPaused = false
+        invalidateJudging()
         scoreboardOrder = players.sorted { $0.score > $1.score }.map(\.id)
         if !isParty && stage.kind == mode.kind {
             let got = rateMatch()
@@ -1596,7 +1854,7 @@ final class GameEngine: ObservableObject {
             lastStars = nil
         }
         enter(.results)
-        if let w = players.max(by: { $0.score < $1.score }) {
+        if let w = presentForResults.max(by: { $0.score < $1.score }) {
             SoundFX.shared.chime()
             if settings.announcer { SoundFX.shared.say("Player \(w.id + 1) wins!") }
         }
@@ -1609,7 +1867,9 @@ final class GameEngine: ObservableObject {
     @Published private(set) var pausedBy: String?
 
     func pause(by who: String = "the phone") {
-        guard phase.inRound, !isPaused else { return }
+        // Not on the frozen snapshot: judging is already running, and pausing there would strand
+        // the round between the shutter and the points.
+        guard phase.inRound, phase != .snapshot, !isPaused else { return }
         isPaused = true
         pausedBy = who
         Diagnostics.log("Paused")
@@ -1630,27 +1890,54 @@ final class GameEngine: ObservableObject {
         Diagnostics.log("Resumed")
         isPaused = false
         phaseStart += CACurrentMediaTime() - pausedAt
+        // Give the camera a moment to deliver a fresh frame before the watchdog calls it lost.
+        frameGraceUntil = CACurrentMediaTime() + 1
         updateMusic()
     }
 
     /// Tabletop mode: game on the phone's front screen, back wide camera, mirrored, upper-body scoring.
+    /// Asked for mid-round (the TV appearing or vanishing while people dodge), the switch waits for a
+    /// calm screen: changing camera and scoring under the players would wreck the round.
     func setTabletop(_ on: Bool) {
+        if [.telegraph, .live, .snapshot].contains(phase) {
+            pendingTabletop = on
+            return
+        }
+        applyTabletop(on)
+    }
+
+    private func applyTabletop(_ on: Bool) {
+        pendingTabletop = nil
+        guard on != settings.tabletop else { return }
         var s = settings
         s.tabletop = on
         if on {
+            // Remember the TV choices tabletop is about to override, to put them back afterwards.
+            preTabletop = (camera: settings.camera, mirror: settings.mirrorView, upperBody: settings.upperBodyOnly)
             s.camera = .ultraWide
             s.mirrorView = true
             s.upperBodyOnly = true
+        } else if let pre = preTabletop {
+            s.camera = pre.camera
+            s.mirrorView = pre.mirror
+            s.upperBodyOnly = pre.upperBody
+            preTabletop = nil
         } else {
+            // Tabletop was already on when the app started, so there is nothing remembered:
+            // keep the camera and mirror as they are, just score whole bodies again.
             s.upperBodyOnly = false
         }
-        settings = s
+        // One settings change, so saving and any camera restart happen once, together.
+        if s != settings { settings = s }
         DispatchQueue.main.async { OrientationLock.refresh() }
     }
 
     func togglePause() { isPaused ? resume() : pause(by: "the phone") }
 
     func skip() {
+        // Skipping from the pause screen means "carry on": unpause first, or the next screen
+        // would arrive still paused with its clock held.
+        if isPaused { resume() }
         switch phase {
         case .modeIntro: startRound()
         case .reveal: showScoreboard()
@@ -1869,7 +2156,7 @@ extension GameEngine {
                 poses.append(Self.demoPose(x: x, portrait: portrait, point: i == 1 && onTile ? target : nil))
             }
         }
-        ingest(image, poses, 0.6)
+        ingest(image, poses, 0.6, capturedAt: CACurrentMediaTime())
     }
 
     /// A whole standing body in a landscape camera picture, about three quarters of the picture tall. `dance`

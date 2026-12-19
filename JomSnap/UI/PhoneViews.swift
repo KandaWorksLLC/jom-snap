@@ -6,6 +6,7 @@ import SwiftUI
 /// The phone screen. With a TV connected the phone is the remote; without one it shows the game.
 struct PhoneRootView: View {
     @ObservedObject var engine: GameEngine
+    @Environment(\.scenePhase) private var scenePhase
     @State private var panel: PanelPage?
 
     var body: some View {
@@ -45,6 +46,18 @@ struct PhoneRootView: View {
             // Dim again when the controls close while the TV is playing.
             if now == nil && engine.tvConnected && !engine.settings.tabletop { ScreenDimmer.dim() }
         }
+        .onChange(of: scenePhase) { _, now in
+            if now == .active {
+                // Back in front: dim again for TV play, and if camera permission was just
+                // granted in Settings, carry on without making anyone restart the app.
+                if panel == nil && engine.tvConnected && !engine.settings.tabletop { ScreenDimmer.dim() }
+                if engine.phase == .needsCamera { engine.startFromTitle() }
+            } else {
+                // Leaving the app must never leave the whole phone at 2% brightness.
+                ScreenDimmer.restore()
+            }
+        }
+        .onAppear { ScreenDimmer.restoreLeftover() }
         .persistentSystemOverlays(.hidden)
     }
 }
@@ -69,10 +82,14 @@ struct GearButton: View {
 /// Turns the phone's brightness down while the TV is showing the game, and back up afterwards.
 enum ScreenDimmer {
     private static var saved: CGFloat?
+    /// Kept on disk too: if iOS kills the app while dimmed, the next launch can put
+    /// the brightness back instead of leaving the phone nearly black.
+    private static let savedKey = "JomSnap.savedBrightness"
 
     static func dim() {
         guard saved == nil, let screen = phoneScreen else { return }
         saved = screen.brightness
+        UserDefaults.standard.set(Double(screen.brightness), forKey: savedKey)
         screen.brightness = 0.02
     }
 
@@ -80,6 +97,15 @@ enum ScreenDimmer {
         guard let b = saved, let screen = phoneScreen else { return }
         screen.brightness = b
         saved = nil
+        UserDefaults.standard.removeObject(forKey: savedKey)
+    }
+
+    /// On launch: a saved value with nothing dimmed now means the last run died dimmed.
+    static func restoreLeftover() {
+        guard saved == nil, UserDefaults.standard.object(forKey: savedKey) != nil,
+              let screen = phoneScreen else { return }
+        screen.brightness = CGFloat(UserDefaults.standard.double(forKey: savedKey))
+        UserDefaults.standard.removeObject(forKey: savedKey)
     }
 
     private static var phoneScreen: UIScreen? {
@@ -518,7 +544,9 @@ struct HomePanel: View {
             ThemeButton(title: engine.isPaused ? "Resume" : "Pause", symbol: engine.isPaused ? "play.fill" : "pause.fill") { engine.togglePause() }
             ThemeButton(title: "Skip ahead", symbol: "forward.fill", color: Theme.sun, textColor: Theme.navy) { engine.skip() }
             ConfirmButton(title: "End match", symbol: "flag.checkered") { engine.endMatch() }
-            ThemeButton(title: "Pick another game", symbol: "square.grid.2x2.fill", color: Theme.mint, textColor: Theme.navy) { engine.openMenu() }
+            // Mid-round, one stray tap shouldn't throw the match away.
+            ConfirmButton(title: "Pick another game", symbol: "square.grid.2x2.fill") { engine.openMenu() }
+            ConfirmButton(title: "Back to title", symbol: "house.fill") { engine.goToTitle() }
         }
     }
 
@@ -723,10 +751,14 @@ struct SettingsPanel: View {
             }
             .contentShape(Rectangle()).onTapGesture { push(.players) }
             if engine.phase != .title {
-                ThemeRow(label: "Back to title screen") {
-                    Image(systemName: "house.fill").foregroundStyle(Theme.navy)
+                if engine.phase.inRound {
+                    ConfirmButton(title: "Back to title screen", symbol: "house.fill") { engine.goToTitle(); close() }
+                } else {
+                    ThemeRow(label: "Back to title screen") {
+                        Image(systemName: "house.fill").foregroundStyle(Theme.navy)
+                    }
+                    .contentShape(Rectangle()).onTapGesture { engine.goToTitle(); close() }
                 }
-                .contentShape(Rectangle()).onTapGesture { engine.goToTitle(); close() }
             }
         }
         ThemeCard(title: "How to play", color: Theme.sun) {

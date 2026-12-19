@@ -1,16 +1,19 @@
 import AVFoundation
 import CoreImage
 import ImageIO
-import Vision
 import UIKit
 
-/// Runs the camera at 1920x1080 / 30 fps, tracks bodies on every frame and hands
-/// back an upright, mirrored (for the front camera) image with poses in the same coordinates.
+/// Runs the camera at 1920x1080 / 30 fps and hands back upright, mirrored (for the front
+/// camera) frames with the time each one was taken. Finding bodies in them is the caller's job.
 final class CameraManager: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, AVCapturePhotoCaptureDelegate {
     let session = AVCaptureSession()
     private let output = AVCaptureVideoDataOutput()
     private let photoOutput = AVCapturePhotoOutput()
     private var photoHandler: ((CGImage?) -> Void)?
+    /// The unique ID of the photo settings being waited on, so a late answer (or the timeout)
+    /// for an old photo can't answer a newer one, and each caller is answered exactly once.
+    /// Only touched on the session queue, like `photoHandler`.
+    private var photoToken: Int64 = 0
     /// About 12 MP: the still size for staging and play. The camera's biggest is kept for profile pictures.
     private var standardPhotoDimensions = CMVideoDimensions(width: 0, height: 0)
     /// Longest side to decode the pending still at.
@@ -23,11 +26,28 @@ final class CameraManager: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     private var rotationCoordinator: AVCaptureDevice.RotationCoordinator?
     private var rotationObservation: NSKeyValueObservation?
     private let ciContext = CIContext(options: [.cacheIntermediates: false])
-    private let poseRequest = VNDetectHumanBodyPoseRequest()
-    private var frameCount = 0
+    /// True while a frame is on its way to `onFrame` and hasn't been handed over yet. Set on the
+    /// video queue and cleared on the main queue, so a lock guards it.
+    private let frameLock = NSLock()
+    private var frameWaiting = false
+    /// Whether the engine wants the camera on, and how it was last set up, so an interruption or
+    /// a media-services reset can put the same picture back without the engine asking again.
+    /// Only touched on the session queue.
+    private var wantsRunning = false
+    private var lastChoice: CameraChoice?
+    private var lastMirror = false
+    private var sessionObservers: [NSObjectProtocol] = []
 
-    /// Called on the video queue: frame image, poses, and a light level (0...1) every 15 frames.
-    var onFrame: ((CGImage, [Pose], Double?) -> Void)?
+    /// Called on the main queue with each frame and when it was taken, in CACurrentMediaTime
+    /// seconds. Only the newest frame is ever waiting: while one is still on its way, newer
+    /// frames are dropped instead of piling up behind it and arriving late.
+    var onFrame: ((CGImage, Double) -> Void)?
+    /// Called on the main queue when the camera is interrupted (a phone call, another app taking
+    /// it): false when the interruption starts, true when it ends and the picture is back.
+    var onInterruption: ((Bool) -> Void)?
+    /// Called on the main queue when the session hit an error it couldn't fix itself; frames may
+    /// have stopped, so the engine may want to start the camera again or tell the players.
+    var onRuntimeError: (() -> Void)?
     /// The camera's own heat and power pressure (serious or worse means it may soon slow down or stop).
     var onPressure: ((AVCaptureDevice.SystemPressureState.Level) -> Void)?
     private var pressureObservation: NSKeyValueObservation?
@@ -39,18 +59,83 @@ final class CameraManager: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     /// The rotation last applied, so the log only notes real changes.
     private var appliedAngle: CGFloat = -1
 
-    func start(_ choice: CameraChoice, mirror: Bool, rotation: Int) {
-        Diagnostics.log("Camera on: \(choice.rawValue), mirror \(mirror), rotation \(rotation < 0 ? "auto" : "\(rotation)")")
+    override init() {
+        super.init()
+        // Interruptions and session errors would otherwise look like the picture simply freezing.
+        let center = NotificationCenter.default
+        sessionObservers.append(center.addObserver(forName: AVCaptureSession.wasInterruptedNotification,
+                                                   object: session, queue: .main) { [weak self] _ in
+            self?.onInterruption?(false)
+        })
+        sessionObservers.append(center.addObserver(forName: AVCaptureSession.interruptionEndedNotification,
+                                                   object: session, queue: .main) { [weak self] _ in
+            guard let self else { return }
+            Diagnostics.log("Camera interruption ended")
+            // The session doesn't always restart itself after an interruption.
+            self.sessionQueue.async {
+                if self.wantsRunning, self.input != nil, !self.session.isRunning { self.session.startRunning() }
+            }
+            self.onInterruption?(true)
+        })
+        sessionObservers.append(center.addObserver(forName: AVCaptureSession.runtimeErrorNotification,
+                                                   object: session, queue: .main) { [weak self] note in
+            self?.handleRuntimeError(note)
+        })
+    }
+
+    /// A media-services reset (the system's camera service restarted) throws away the session's
+    /// setup, but putting it back is camera-local: rebuild the same picture and carry on. Any
+    /// other error is the engine's to deal with.
+    private func handleRuntimeError(_ note: Notification) {
+        let error = note.userInfo?[AVCaptureSessionErrorKey] as? NSError
+        Diagnostics.log("Camera session error: \(error?.localizedDescription ?? "unknown")")
+        guard error?.code == AVError.Code.mediaServicesWereReset.rawValue else {
+            onRuntimeError?()
+            return
+        }
         sessionQueue.async {
-            self.fixedRotation = rotation >= 0 ? CGFloat(rotation) : nil
-            self.configure(choice: choice, mirror: mirror)
-            if !self.session.isRunning { self.session.startRunning() }
+            guard self.wantsRunning, let choice = self.lastChoice else { return }
+            if self.session.isRunning { self.session.stopRunning() }
+            if self.configure(choice: choice, mirror: self.lastMirror) {
+                self.session.startRunning()
+                Diagnostics.log("Camera restarted after a media-services reset")
+            } else {
+                DispatchQueue.main.async { self.onRuntimeError?() }
+            }
+        }
+    }
+
+    /// Turns the camera on. False when it couldn't be opened (no permission, no such camera), so
+    /// the engine can say so instead of playing on a picture that will never arrive. The setup
+    /// itself still happens on the session queue; this waits for its answer. Call from the main
+    /// queue, never from the session queue.
+    @discardableResult
+    func start(_ choice: CameraChoice, mirror: Bool, rotation: Int) -> Bool {
+        Diagnostics.log("Camera on: \(choice.rawValue), mirror \(mirror), rotation \(rotation < 0 ? "auto" : "\(rotation)")")
+        return sessionQueue.sync {
+            wantsRunning = true
+            lastChoice = choice
+            lastMirror = mirror
+            fixedRotation = rotation >= 0 ? CGFloat(rotation) : nil
+            if configure(choice: choice, mirror: mirror) {
+                if !session.isRunning { session.startRunning() }
+                return true
+            }
+            if session.isRunning {
+                // No picture to show: stop rather than leave a running session showing black,
+                // so the failure is visible instead of silent.
+                session.stopRunning()
+            }
+            return false
         }
     }
 
     func stop() {
         Diagnostics.log("Camera off")
-        sessionQueue.async { if self.session.isRunning { self.session.stopRunning() } }
+        sessionQueue.async {
+            self.wantsRunning = false
+            if self.session.isRunning { self.session.stopRunning() }
+        }
     }
 
     private func device(for choice: CameraChoice) -> AVCaptureDevice? {
@@ -65,18 +150,26 @@ final class CameraManager: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         }
     }
 
-    private func configure(choice: CameraChoice, mirror: Bool) {
+    /// Sets the session up for this camera. False when there's no picture to be had (permission
+    /// refused, no such camera, the session won't take the input), so the caller can say so
+    /// instead of starting a session that only shows black.
+    @discardableResult
+    func configure(choice: CameraChoice, mirror: Bool) -> Bool {
         session.beginConfiguration()
         // No session preset: the 1080p activeFormat chosen below decides the size (setting it moves the session
         // to .inputPriority anyway).
 
         if let input { session.removeInput(input); self.input = nil }
-        guard let device = device(for: choice) ?? AVCaptureDevice.default(for: .video),
+        // Permission refused means no picture ever arrives. Not asked yet is fine: the engine asks
+        // before starting, and a yes lets the session run.
+        let permission = AVCaptureDevice.authorizationStatus(for: .video)
+        guard permission == .authorized || permission == .notDetermined,
+              let device = device(for: choice) ?? AVCaptureDevice.default(for: .video),
               let newInput = try? AVCaptureDeviceInput(device: device),
               session.canAddInput(newInput) else {
             session.commitConfiguration()
             Diagnostics.log("Camera could not be opened")
-            return
+            return false
         }
         session.addInput(newInput)
         input = newInput
@@ -106,7 +199,13 @@ final class CameraManager: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             output.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
             output.alwaysDiscardsLateVideoFrames = true
             output.setSampleBufferDelegate(self, queue: videoQueue)
-            if session.canAddOutput(output) { session.addOutput(output) }
+            // Without the video output no frames would ever arrive, which is a failure too.
+            guard session.canAddOutput(output) else {
+                session.commitConfiguration()
+                Diagnostics.log("Camera could not be opened")
+                return false
+            }
+            session.addOutput(output)
         }
 
         if !session.outputs.contains(photoOutput), session.canAddOutput(photoOutput) {
@@ -141,6 +240,7 @@ final class CameraManager: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             let angle = c.videoRotationAngleForHorizonLevelCapture
             self?.sessionQueue.async { self?.applyRotation(angle) }
         }
+        return true
     }
 
     private func applyRotation(_ auto: CGFloat) {
@@ -182,19 +282,45 @@ final class CameraManager: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             self.photoMaxSide = largest ? 6048 : 4096
             settings.flashMode = .off
             settings.photoQualityPrioritization = .balanced
+            self.photoToken = settings.uniqueID
+            let token = self.photoToken
             self.photoOutput.capturePhoto(with: settings, delegate: self)
+            // If the capture never answers (an interruption can swallow it), the caller would wait
+            // forever and every later photo would be turned away. Give up after five seconds.
+            self.sessionQueue.asyncAfter(deadline: .now() + 5) { [weak self] in
+                guard let self, self.photoToken == token, self.photoHandler != nil else { return }
+                Diagnostics.log("Photo timed out")
+                self.finishPhoto(token: token, data: nil)
+            }
         }
     }
 
     func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
         let data = error == nil ? photo.fileDataRepresentation() : nil
+        let token = photo.resolvedSettings.uniqueID
+        sessionQueue.async { self.finishPhoto(token: token, data: data) }
+    }
+
+    /// A capture can fail before there's a photo to process (the camera was interrupted, say);
+    /// without this the caller would wait forever and no later photo could be taken.
+    func photoOutput(_ output: AVCapturePhotoOutput, didFinishCaptureFor resolvedSettings: AVCaptureResolvedPhotoSettings, error: Error?) {
+        guard let error else { return }  // A good capture was already answered above.
+        let token = resolvedSettings.uniqueID
         sessionQueue.async {
-            let handler = self.photoHandler
-            let maxSide = self.photoMaxSide
-            self.photoHandler = nil
-            DispatchQueue.global(qos: .userInitiated).async {
-                handler?(data.flatMap { Self.decodeUpright($0, maxSide: maxSide) })
-            }
+            Diagnostics.log("Photo failed: \(error.localizedDescription)")
+            self.finishPhoto(token: token, data: nil)
+        }
+    }
+
+    /// Answers the waiting caller, once: whichever of success, failure or the timeout gets here
+    /// first wins, and a late answer for an older photo (a different token) is ignored.
+    /// Session queue only, so the check and the clearing can't race.
+    private func finishPhoto(token: Int64, data: Data?) {
+        guard token == photoToken, let handler = photoHandler else { return }
+        photoHandler = nil
+        let maxSide = photoMaxSide
+        DispatchQueue.global(qos: .userInitiated).async {
+            handler(data.flatMap { Self.decodeUpright($0, maxSide: maxSide) })
         }
     }
 
@@ -263,43 +389,41 @@ final class CameraManager: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
 
-        var poses: [Pose] = []
-        let handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer, orientation: .up, options: [:])
-        do {
-            try handler.perform([poseRequest])
-            poses = (poseRequest.results ?? []).compactMap { Pose(observation: $0) }
-        } catch {}
-        poses.sort { $0.height > $1.height }
-        if poses.count > 6 { poses = Array(poses.prefix(6)) }
+        // Latest-frame mailbox: if the last frame is still on its way to the main queue, drop
+        // this one. Queueing frames up would only make the game judge where people were, late.
+        frameLock.lock()
+        if frameWaiting {
+            frameLock.unlock()
+            return
+        }
+        frameWaiting = true
+        frameLock.unlock()
 
         let ci = CIImage(cvPixelBuffer: pixelBuffer)
-        guard let cg = ciContext.createCGImage(ci, from: ci.extent) else { return }
-
-        frameCount += 1
-        let light: Double? = frameCount % 15 == 0 ? Self.luminance(pixelBuffer) : nil
-        onFrame?(cg, poses, light)
+        guard let cg = ciContext.createCGImage(ci, from: ci.extent) else {
+            frameLock.lock()
+            frameWaiting = false
+            frameLock.unlock()
+            return
+        }
+        let taken = Self.captureTime(sampleBuffer)
+        // Handed over on the main queue, and the mailbox only frees up once that has happened,
+        // so a busy main thread drops frames here instead of building a backlog of stale ones.
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.onFrame?(cg, taken)
+            self.frameLock.lock()
+            self.frameWaiting = false
+            self.frameLock.unlock()
+        }
     }
 
-    /// Rough average brightness of a BGRA frame, sampled sparsely.
-    private static func luminance(_ pb: CVPixelBuffer) -> Double {
-        CVPixelBufferLockBaseAddress(pb, .readOnly)
-        defer { CVPixelBufferUnlockBaseAddress(pb, .readOnly) }
-        guard let base = CVPixelBufferGetBaseAddress(pb) else { return 1 }
-        let w = CVPixelBufferGetWidth(pb), h = CVPixelBufferGetHeight(pb), bpr = CVPixelBufferGetBytesPerRow(pb)
-        let ptr = base.assumingMemoryBound(to: UInt8.self)
-        var total = 0.0, count = 0.0
-        var y = 0
-        while y < h {
-            var x = 0
-            while x < w {
-                let o = y * bpr + x * 4
-                let b = Double(ptr[o]), g = Double(ptr[o + 1]), r = Double(ptr[o + 2])
-                total += 0.299 * r + 0.587 * g + 0.114 * b
-                count += 1
-                x += 24
-            }
-            y += 24
-        }
-        return count > 0 ? total / count / 255.0 : 1
+    /// When the frame was taken, in CACurrentMediaTime seconds. Camera sample buffers are
+    /// stamped on the host time clock, the same clock CACurrentMediaTime reads, so the stamp
+    /// can be used as it is. If it's missing, fall back to now: when the frame reached us,
+    /// a little after it was taken, but better than no time at all.
+    private static func captureTime(_ sampleBuffer: CMSampleBuffer) -> Double {
+        let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+        return pts.isValid && pts.seconds.isFinite ? pts.seconds : CACurrentMediaTime()
     }
 }

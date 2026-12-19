@@ -273,6 +273,11 @@ extension GameSettings {
         read(.tvDelay, &tvDelay)
         read(.roundsPerMatch, &roundsPerMatch)
         read(.pointerHold, &pointerHold)
+        // Saved values could come from an older version or a damaged file, so keep them inside
+        // what the settings screen offers; a wild tvDelay or round count would break a match.
+        tvDelay = min(1.5, max(0, tvDelay))
+        roundsPerMatch = min(10, max(3, roundsPerMatch))
+        if ![-1, 0, 90, 180, 270].contains(cameraRotation) { cameraRotation = -1 }
     }
 }
 
@@ -404,9 +409,12 @@ struct ScoreLine: Hashable {
 }
 
 extension RoundResult {
-    /// A player the camera couldn't see at the snapshot.
+    /// A player the camera couldn't see at the snapshot. It loses no points, but it isn't a clean
+    /// round either: stepping out of view ends a clean streak instead of keeping it alive.
     static var notSeen: RoundResult {
         var r = RoundResult(note: "Not seen")
+        r.clean = false
+        r.streakEligible = true
         r.lines = [.notSeen()]
         return r
     }
