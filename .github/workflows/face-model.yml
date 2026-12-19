@@ -1,0 +1,39 @@
+name: Build face model
+
+# Converts the face-recognition network to Core ML and commits it to the branch it ran on.
+# Runs when the converter changes on a branch, or by hand once this file is on main. Separate from the IPA build.
+on:
+  workflow_dispatch:
+  push:
+    branches-ignore: [main]
+    paths:
+      - tools/convert_face_model.py
+      - .github/workflows/face-model.yml
+
+permissions:
+  contents: write
+
+jobs:
+  convert:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install converter
+        run: |
+          python -m pip install --upgrade pip
+          pip install "facenet-pytorch==2.6.0" "coremltools==8.1" pillow
+          python -c "import torch, coremltools; print(torch.__version__, coremltools.__version__)"
+      - name: Convert
+        run: python tools/convert_face_model.py
+      - name: Commit model
+        run: |
+          du -sh JomSnap/Resources/FaceEmbedder.mlpackage
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add JomSnap/Resources/FaceEmbedder.mlpackage
+          git commit -m "Add FaceEmbedder.mlpackage (converted by the face model workflow)" || echo "No change"
+          git push

@@ -3,6 +3,12 @@ name: Build IPA
 # Builds only when started by hand (Actions tab > Build IPA > Run workflow).
 on:
   workflow_dispatch:
+    inputs:
+      xcode:
+        description: "Xcode to build with: 27, or 26 only when GitHub's Xcode 27 machines aren't picking up jobs"
+        type: choice
+        options: ['27', '26']
+        default: '27'
 
 permissions:
   contents: write
@@ -13,40 +19,34 @@ concurrency:
 
 jobs:
   build:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # Newest Xcode / iOS SDK on GitHub's runners (needed for new devices like iPhone Duo).
-          - flavor: latest
-            runner: macos-26
-            suffix: ""
-          # Older toolchain, the same one v1.0 was built with, as a fallback for sideloading tools.
-          - flavor: xcode16
-            runner: macos-15
-            suffix: "-xcode16"
-    runs-on: ${{ matrix.runner }}
+    # GitHub's Xcode 27 runner. From iOS 27 the TV only gets its own screen (instead of mirroring the phone) when the
+    # app registers it in code (see PhoneHostingController), and that call needs the iOS 27 SDK, so Xcode 27.
+    # The "26" choice builds on macos-26 with Xcode 26.6 and makes the same call by name (SDK_BEFORE_IOS27); it's
+    # only for days when GitHub's Xcode 27 machines don't pick jobs up (cancelled after 15 minutes).
+    runs-on: ${{ inputs.xcode == '26' && 'macos-26' || 'xcode-27' }}
     timeout-minutes: 40
+    outputs:
+      xcode: ${{ steps.pick.outputs.xcode }}
     steps:
       - uses: actions/checkout@v4
 
       - name: Select Xcode
+        id: pick
         run: |
           ls -d /Applications/Xcode*.app || true
-          if [ "${{ matrix.flavor }}" = "latest" ]; then
-            PICK=$(ls -d /Applications/Xcode_*.app | grep -v -i beta | sort -V | tail -1)
-          else
-            PICK=$(ls -d /Applications/Xcode_16*.app | grep -v -i beta | sort -V | tail -1)
-          fi
+          # Pinned, so a runner image update can't change the build. Fail loudly if the runner no longer has it.
+          if [ "${{ inputs.xcode }}" = "26" ]; then PICK=/Applications/Xcode_26.6.0.app; else PICK=/Applications/Xcode_27.2.0.app; fi
+          test -d "$PICK" || { echo "Pinned $PICK is missing on this runner"; exit 1; }
           echo "Using $PICK"
           sudo xcode-select -s "$PICK/Contents/Developer"
           xcodebuild -version
           xcodebuild -showsdks | grep -i iphoneos
+          echo "xcode=$(xcodebuild -version | head -1)" >> "$GITHUB_OUTPUT"
 
       - name: Install XcodeGen
         timeout-minutes: 5
         run: |
-          curl -fsSL -o /tmp/xcodegen.zip https://github.com/yonaskolb/XcodeGen/releases/latest/download/xcodegen.zip
+          curl -fsSL -o /tmp/xcodegen.zip https://github.com/yonaskolb/XcodeGen/releases/download/2.49.0/xcodegen.zip
           unzip -q /tmp/xcodegen.zip -d /tmp/xcodegen
           echo "/tmp/xcodegen/xcodegen/bin" >> "$GITHUB_PATH"
 
@@ -56,6 +56,8 @@ jobs:
       - name: Build (unsigned)
         run: |
           set -o pipefail
+          FLAGS='$(inherited)'
+          if [ "${{ inputs.xcode }}" = "26" ]; then FLAGS='$(inherited) -DSDK_BEFORE_IOS27'; fi
           xcodebuild \
             -project JomSnap.xcodeproj \
             -scheme JomSnap \
@@ -64,8 +66,18 @@ jobs:
             -destination 'generic/platform=iOS' \
             -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
-            build | tee build.log | grep -E "error:|BUILD (SUCCEEDED|FAILED)" || true
-          test -d build/Build/Products/Release-iphoneos/JomSnap.app
+            OTHER_SWIFT_FLAGS="$FLAGS" \
+            DEBUG_INFORMATION_FORMAT=dwarf-with-dsym \
+            build > build.log 2>&1 || { grep -E "error:" build.log | sort -u | head -50; echo "BUILD FAILED"; exit 1; }
+          grep -E "\*\* BUILD (SUCCEEDED|FAILED)" build.log || true
+          # A failed compile can still leave an .app folder with only resources in it, so check for the binary.
+          test -x build/Build/Products/Release-iphoneos/JomSnap.app/JomSnap
+          # The face-recognition model must be compiled into the app, or profiles silently stop matching.
+          test -d build/Build/Products/Release-iphoneos/JomSnap.app/FaceEmbedder.mlmodelc
+          # iOS 26 and earlier find the TV screen through this Info.plist entry; without it they mirror the phone.
+          PLIST=build/Build/Products/Release-iphoneos/JomSnap.app/Info.plist
+          plutil -p "$PLIST" | grep -q UIWindowSceneSessionRoleExternalDisplayNonInteractive
+          plutil -p "$PLIST" | grep -E '"(DTSDKName|DTXcode|MinimumOSVersion)"' || true
 
       - name: Show compile errors
         if: failure()
@@ -79,7 +91,7 @@ jobs:
           codesign -dv "$APP" 2>&1 | head -5
           mkdir -p out/Payload
           cp -R "$APP" out/Payload/
-          NAME="JomSnap-v${VERSION}${{ matrix.suffix }}.ipa"
+          NAME="JomSnap-v${VERSION}.ipa"
           (cd out && zip -qry "$NAME" Payload)
           echo "IPA_NAME=$NAME" >> "$GITHUB_ENV"
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
@@ -88,9 +100,18 @@ jobs:
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ipa-${{ matrix.flavor }}
+          name: ipa
           path: out/${{ env.IPA_NAME }}
           if-no-files-found: error
+
+      # The build's symbols, kept with the run (not in the release), to turn crash addresses from the game's
+      # own log into file and line: llvm-symbolizer --obj=JomSnap.app.dSYM/Contents/Resources/DWARF/JomSnap
+      - name: Upload debug symbols
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsym
+          path: build/Build/Products/Release-iphoneos/JomSnap.app.dSYM
+          if-no-files-found: warn
 
   release:
     needs: build
@@ -99,20 +120,38 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
+          name: ipa
           path: dist
-          merge-multiple: true
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           ls -la dist
-          MAIN=$(ls dist/*.ipa | grep -v xcode16 | head -1)
+          MAIN=$(ls dist/*.ipa | head -1)
           VERSION=$(basename "$MAIN" .ipa | sed -E 's/JomSnap-v//')
           TAG="v${VERSION}"
-          NOTES="IPA for sideloading (ad-hoc signed; Sideloadly, AltStore, SideStore or LiveContainer re-sign it with your Apple ID). If the main IPA won't open in your sideloading tool, try the -xcode16 one. Built from ${GITHUB_SHA::7}."
+          NOTES="IPA for sideloading (ad-hoc signed; Sideloadly, AltStore, SideStore or LiveContainer re-sign it with your Apple ID). Built with ${{ needs.build.outputs.xcode }} from ${GITHUB_SHA::7}."
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/*.ipa --clobber
             gh release edit "$TAG" --notes "$NOTES"
           else
             gh release create "$TAG" dist/*.ipa --target "$GITHUB_SHA" --title "Jom Snap! $TAG" --notes "$NOTES"
           fi
+
+      - name: Keep only the current release and one older one
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          KEEP=$(gh release list --limit 100 --json tagName,createdAt --jq 'sort_by(.createdAt) | reverse | .[0:2] | .[].tagName')
+          echo "Keeping: $KEEP"
+          gh release list --limit 100 --json tagName,createdAt --jq 'sort_by(.createdAt) | reverse | .[2:] | .[].tagName' |
+            while read -r t; do
+              [ -n "$t" ] && gh release delete "$t" --yes --cleanup-tag && echo "Deleted release $t"
+            done
+          # Old version tags with no release left.
+          git ls-remote --tags origin 'v*' | awk '{print $2}' | sed 's#refs/tags/##' | grep -v '\^{}' |
+            while read -r t; do
+              if ! echo "$KEEP" | grep -qx "$t"; then
+                gh api -X DELETE "repos/${GITHUB_REPOSITORY}/git/refs/tags/$t" && echo "Deleted tag $t"
+              fi
+            done

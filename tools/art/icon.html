@@ -1,0 +1,107 @@
+<!DOCTYPE html><html><body style="margin:0;background:transparent">
+<script type="importmap">{"imports":{"three":"./three/build/three.module.js","three/addons/":"./three/examples/jsm/"}}</script>
+<script type="module">
+import * as THREE from 'three';
+import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
+import {RoundedBoxGeometry} from 'three/addons/geometries/RoundedBoxGeometry.js';
+
+// Background: the game's party gradient (coral to orange) with soft sunburst rays behind the photo.
+function backdrop(size, o) {
+  const c = document.createElement('canvas'); c.width = c.height = size;
+  const g = c.getContext('2d');
+  const grad = g.createLinearGradient(0, 0, size * 0.3, size);
+  grad.addColorStop(0, o.bgTop); grad.addColorStop(1, o.bgBottom);
+  g.fillStyle = grad; g.fillRect(0, 0, size, size);
+  const cx = size * o.rayX, cy = size * o.rayY, n = o.rays;
+  g.save(); g.translate(cx, cy);
+  for (let i = 0; i < n; i++) {
+    g.rotate(Math.PI * 2 / n);
+    g.beginPath(); g.moveTo(0, 0);
+    g.arc(0, 0, size * 1.2, -Math.PI / n / 2, Math.PI / n / 2); g.closePath();
+    g.fillStyle = `rgba(255,255,255,${o.rayAlpha})`; g.fill();
+  }
+  g.restore();
+  const glow = g.createRadialGradient(cx, cy, 0, cx, cy, size * 0.55);
+  glow.addColorStop(0, 'rgba(255,240,200,0.55)'); glow.addColorStop(1, 'rgba(255,240,200,0)');
+  g.fillStyle = glow; g.fillRect(0, 0, size, size);
+  return c;
+}
+
+function skyTexture() {
+  const c = document.createElement('canvas'); c.width = 64; c.height = 256;
+  const g = c.getContext('2d');
+  const grad = g.createLinearGradient(0, 0, 0, 256);
+  grad.addColorStop(0, '#46c3ff'); grad.addColorStop(1, '#6f4dff');
+  g.fillStyle = grad; g.fillRect(0, 0, 64, 256);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
+}
+
+async function load(url) { return (await new GLTFLoader().loadAsync(url)).scene; }
+
+function fit(obj, height) {
+  obj.updateMatrixWorld(true);
+  const b = new THREE.Box3().setFromObject(obj), s = b.getSize(new THREE.Vector3());
+  obj.scale.multiplyScalar(height / s.y);
+  obj.updateMatrixWorld(true);
+  const b2 = new THREE.Box3().setFromObject(obj), c = b2.getCenter(new THREE.Vector3());
+  return {min: b2.min, max: b2.max, center: c};
+}
+
+window.renderIcon = async (o) => {
+  const size = o.size || 1024;
+  const renderer = new THREE.WebGLRenderer({antialias: true, alpha: true, preserveDrawingBuffer: true});
+  renderer.setPixelRatio(1); renderer.setSize(size, size);
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  renderer.toneMapping = THREE.NoToneMapping;
+  const scene = new THREE.Scene();
+  scene.add(new THREE.HemisphereLight(0xffffff, 0xb09080, 1.5));
+  const key = new THREE.DirectionalLight(0xffffff, 2.3); key.position.set(-3, 5, 5); scene.add(key);
+  const fill = new THREE.DirectionalLight(0xffe6d0, 0.7); fill.position.set(4, 1, 3); scene.add(fill);
+
+  // The polaroid: a white card, tilted, with a sky-blue photo.
+  const card = new THREE.Group();
+  const W = o.cardW, H = o.cardH;
+  const body = new THREE.Mesh(new RoundedBoxGeometry(W, H, 0.05, 6, 0.035),
+    new THREE.MeshStandardMaterial({color: 0xffffff, roughness: 0.55}));
+  card.add(body);
+  const pw = W - 2 * o.border, ph = H - o.border - o.bottom;
+  const photo = new THREE.Mesh(new THREE.PlaneGeometry(pw, ph), new THREE.MeshBasicMaterial({map: skyTexture()}));
+  photo.position.set(0, (H / 2 - o.border) - ph / 2, 0.026);
+  card.add(photo);
+  card.rotation.z = o.tilt * Math.PI / 180;
+  card.position.set(o.cardX, o.cardY, 0);
+  scene.add(card);
+
+  // The fox, standing in the photo and popping out over the frame.
+  const fox = await load('kenney/cube-pets/animal-fox.glb');
+  fox.rotation.y = o.foxYaw * Math.PI / 180;
+  fox.rotation.z = o.foxRoll * Math.PI / 180;
+  scene.add(fox);
+  const fb = fit(fox, o.foxH);
+  fox.position.x += o.foxX - fb.center.x;
+  fox.position.y += o.foxY - fb.min.y;
+  fox.position.z += o.foxZ;
+
+  // Gold stars (Kenney Platformer) as the camera's sparkle.
+  for (const s of o.stars) {
+    const star = await load('kenney/platformer/star.glb');
+    star.rotation.set(s.rx * Math.PI / 180, s.ry * Math.PI / 180, s.rz * Math.PI / 180);
+    scene.add(star);
+    const sb = fit(star, s.h);
+    star.position.x += s.x - sb.center.x; star.position.y += s.y - sb.center.y; star.position.z += s.z;
+  }
+
+  const cam = new THREE.PerspectiveCamera(o.fov, 1, 0.01, 100);
+  cam.position.set(0, o.camY, o.camZ); cam.lookAt(0, o.lookY, 0);
+  renderer.render(scene, cam);
+
+  const out = document.createElement('canvas'); out.width = out.height = size;
+  const g = out.getContext('2d');
+  g.drawImage(backdrop(size, o), 0, 0);
+  // Soft drop shadow under the 3D layer so it lifts off the background.
+  g.save(); g.shadowColor = 'rgba(60,20,80,0.35)'; g.shadowBlur = size * 0.03; g.shadowOffsetY = size * 0.015;
+  g.drawImage(renderer.domElement, 0, 0); g.restore();
+  return out.toDataURL('image/png');
+};
+window.ready = true;
+</script></body></html>

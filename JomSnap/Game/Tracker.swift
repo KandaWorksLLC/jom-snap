@@ -5,24 +5,40 @@ struct Track {
     let id: Int
     var pose: Pose
     var lastSeen: Double
+    /// The tracker's frame count when this track last matched a body.
+    var lastFrame: Int
 }
 
 final class Tracker {
     private(set) var tracks: [Int: Track] = [:]
     /// People in frame that are not matched to a player this frame.
     private(set) var unassigned: [Pose] = []
+    /// Camera frames tracked so far. How long someone has been lost is counted in frames, not seconds: when
+    /// the main thread is busy for a moment (the first spoken line can hold it for seconds), no frames arrive,
+    /// and counting that time would make every player "lost" at once.
+    private(set) var frame = 0
+    /// About a second of frames (30 a second; 24 when the phone is warm).
+    static let shortGap = 30
 
     func reset() {
         tracks = [:]
         unassigned = []
     }
 
+    /// `allowNew` is only true on the "Who's playing?" screen, where everyone in frame gets a track while their
+    /// face is checked. Once the players are locked, nobody new gets a track, and a player lost for more than
+    /// `shortGap` frames (about a second) is never picked back up by position: only `attach`, after face
+    /// recognition found them, brings them back. So a stranger walking into the spot where a player vanished
+    /// can't take over their score.
     func update(poses: [Pose], now: Double, allowNew: Bool, maxTracks: Int) {
+        frame += 1
         var pairs: [(cost: CGFloat, track: Int, pose: Int)] = []
         for (id, tr) in tracks {
-            let age = now - tr.lastSeen
-            // Someone who has been out of view for a while can rejoin from further away.
-            let limit: CGFloat = age > 1.0 ? 0.45 : 0.22
+            let missed = frame - tr.lastFrame - 1
+            // A moment out of view (a fast move, someone walking past) is still the same person.
+            // While identifying, someone out of view for a while can come back from further away.
+            let limit: CGFloat = missed <= Self.shortGap ? 0.22 : (allowNew ? 0.45 : 0)
+            guard limit > 0 else { continue }
             for (pi, p) in poses.enumerated() {
                 let d = hypot(p.center.x - tr.pose.center.x, p.center.y - tr.pose.center.y)
                 let s = abs(p.height - tr.pose.height) / max(tr.pose.height, 0.05)
@@ -38,6 +54,7 @@ final class Tracker {
             usedPoses.insert(pair.pose)
             tracks[pair.track]?.pose = poses[pair.pose]
             tracks[pair.track]?.lastSeen = now
+            tracks[pair.track]?.lastFrame = frame
         }
 
         var rest = poses.enumerated().filter { !usedPoses.contains($0.offset) }.map(\.element)
@@ -45,33 +62,61 @@ final class Tracker {
         unassigned = []
         for p in rest {
             if allowNew, tracks.count < maxTracks, p.isFullEnough, let id = (0..<maxTracks).first(where: { tracks[$0] == nil }) {
-                tracks[id] = Track(id: id, pose: p, lastSeen: now)
-            } else if p.isFullEnough {
+                tracks[id] = Track(id: id, pose: p, lastSeen: now, lastFrame: frame)
+            } else if p.points.count >= 5 {
+                // Five points is enough for a face (nose, eyes, ears), which is all finding a player again needs.
                 unassigned.append(p)
             }
         }
     }
 
-    func prune(now: Double, maxAge: Double) {
-        tracks = tracks.filter { now - $0.value.lastSeen <= maxAge }
+    /// Drops tracks that haven't matched anyone for more than `maxMissed` frames.
+    func prune(maxMissed: Int) {
+        tracks = tracks.filter { frame - $0.value.lastFrame <= maxMissed }
     }
 
     func keepOnly(_ ids: Set<Int>) {
         tracks = tracks.filter { ids.contains($0.key) }
     }
 
-    /// Adds a new player track for a person who joined mid-match.
-    func add(pose: Pose, now: Double, maxTracks: Int) -> Int? {
-        guard let id = (0..<maxTracks).first(where: { tracks[$0] == nil }) else { return nil }
-        tracks[id] = Track(id: id, pose: pose, lastSeen: now)
-        return id
+    /// Face recognition found two players' people the wrong way round: swap what each track follows.
+    func swap(_ a: Int, _ b: Int) {
+        guard let ta = tracks[a], let tb = tracks[b] else { return }
+        tracks[a] = Track(id: a, pose: tb.pose, lastSeen: tb.lastSeen, lastFrame: tb.lastFrame)
+        tracks[b] = Track(id: b, pose: ta.pose, lastSeen: ta.lastSeen, lastFrame: ta.lastFrame)
+    }
+
+    /// Face recognition found a lost player on a body nobody is following: the track follows that body again.
+    /// `near` is where the body was when its face was checked (it may have moved a little since).
+    /// False if the player was found some other way meanwhile, or the body is gone.
+    @discardableResult
+    func attach(_ id: Int, near: CGPoint, now: Double) -> Bool {
+        guard let tr = tracks[id], frame - tr.lastFrame >= 5 else { return false }
+        var best: (index: Int, d: CGFloat)?
+        for (i, p) in unassigned.enumerated() {
+            let d = hypot(p.center.x - near.x, p.center.y - near.y)
+            if d < 0.15 && d < (best?.d ?? .greatestFiniteMagnitude) { best = (i, d) }
+        }
+        guard let best else { return false }
+        tracks[id] = Track(id: id, pose: unassigned[best.index], lastSeen: now, lastFrame: frame)
+        unassigned.remove(at: best.index)
+        return true
+    }
+
+    /// Gives tracks new numbers (old → new) when the players are locked; tracks left out are dropped.
+    func renumber(_ map: [Int: Int]) {
+        var out: [Int: Track] = [:]
+        for (old, new) in map {
+            if let t = tracks[old] { out[new] = Track(id: new, pose: t.pose, lastSeen: t.lastSeen, lastFrame: t.lastFrame) }
+        }
+        tracks = out
     }
 }
 
 // MARK: - Body gestures
 
 enum BodyGesture: Hashable {
-    case handsUp, handsOnHead, tPose
+    case handsUp, handsOnHead, tPose, armsCrossed
 }
 
 enum Gestures {
@@ -95,35 +140,48 @@ enum Gestures {
         return abs(lw.y - ls.y) < tol && abs(rw.y - rs.y) < tol && abs(lw.x - ls.x) > reach && abs(rw.x - rs.x) > reach
     }
 
+    /// Forearms crossed in a big X in front of the chest (the "time out" sign), used for pause.
+    /// No game asks for this pose, and it has to be held, so it doesn't fire by accident.
+    static func armsCrossed(_ p: Pose) -> Bool {
+        guard let lw = p[.leftWrist], let rw = p[.rightWrist], let ls = p[.leftShoulder], let rs = p[.rightShoulder],
+              let le = p[.leftElbow], let re = p[.rightElbow] else { return false }
+        let h = p.height
+        let shoulderY = (ls.y + rs.y) / 2
+        // Each wrist has crossed past the middle to the other side of the body...
+        let mid = (ls.x + rs.x) / 2
+        let leftSide: CGFloat = ls.x < rs.x ? -1 : 1
+        let lwCrossed = (lw.x - mid) * leftSide < -h * 0.02
+        let rwCrossed = (rw.x - mid) * leftSide > h * 0.02
+        // ...the elbows stay on their own side (so it's an X, not arms hanging down)...
+        let elbowsOut = (le.x - mid) * leftSide > 0 && (re.x - mid) * leftSide < 0
+        // ...and the wrists are up in front of the chest or face, not down at the waist.
+        let wristsHigh = lw.y < shoulderY + h * 0.22 && rw.y < shoulderY + h * 0.22
+            && lw.y > shoulderY - h * 0.25 && rw.y > shoulderY - h * 0.25
+        return lwCrossed && rwCrossed && elbowsOut && wristsHigh
+    }
+
     static func isActive(_ g: BodyGesture, _ p: Pose) -> Bool {
         switch g {
         case .handsUp: return bothHandsUp(p)
         case .handsOnHead: return handsOnHead(p)
         case .tPose: return tPose(p)
+        case .armsCrossed: return armsCrossed(p)
         }
     }
 
-    /// A wrist raised above its shoulder (starts the menu cursor).
-    static func raisedWrist(_ p: Pose) -> CGPoint? {
-        var best: CGPoint?
-        if let w = p[.leftWrist], let s = p[.leftShoulder], w.y < s.y { best = w }
-        if let w = p[.rightWrist], let s = p[.rightShoulder], w.y < s.y, w.y < (best?.y ?? 2) { best = w }
-        return best
-    }
-
-    /// The higher wrist while it is above the hips (keeps the cursor going once started).
-    static func activeWrist(_ p: Pose) -> CGPoint? {
-        guard let hip = p.hipMid else { return raisedWrist(p) }
-        let wrists = [p[.leftWrist], p[.rightWrist]].compactMap { $0 }.filter { $0.y < hip.y - 0.02 }
-        return wrists.min(by: { $0.y < $1.y })
-    }
-
-    /// Maps a wrist to a screen position relative to the body, so a player far from the camera can still reach every tile.
-    static func cursor(for wrist: CGPoint, in p: Pose) -> CGPoint? {
-        guard let sm = p.shoulderMid, let hm = p.hipMid else { return nil }
-        let torso = max(0.04, hm.y - sm.y)
-        let dx = (wrist.x - sm.x) / torso
-        let dy = (wrist.y - sm.y) / torso
-        return CGPoint(x: min(1, max(0, 0.5 + dx * 0.33)), y: min(1, max(0, 0.45 + dy * 0.45)))
+    /// Where the main player's pointing hand really is (camera coordinates), or nil if it isn't up.
+    /// The right hand, or the left one if the right can't be seen. The point sits a little past the wrist,
+    /// toward the fingers. The forearm has to be raised (wrist above the elbow), so a hand resting at
+    /// someone's side never picks anything by accident.
+    static func pointingHand(_ p: Pose, mirrored: Bool) -> CGPoint? {
+        // A mirrored picture swaps which side Vision calls right and left.
+        let right: (Joint, Joint) = mirrored ? (.leftWrist, .leftElbow) : (.rightWrist, .rightElbow)
+        let left: (Joint, Joint) = mirrored ? (.rightWrist, .rightElbow) : (.leftWrist, .leftElbow)
+        // The left hand only takes over when the right one isn't seen at all.
+        let (w, e) = p[right.0] != nil ? right : left
+        guard let wrist = p[w] else { return nil }
+        guard let elbow = p[e] else { return wrist }
+        guard wrist.y < elbow.y + p.height * 0.02 else { return nil }
+        return CGPoint(x: wrist.x + (wrist.x - elbow.x) * 0.3, y: wrist.y + (wrist.y - elbow.y) * 0.3)
     }
 }

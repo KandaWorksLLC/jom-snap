@@ -164,21 +164,29 @@ enum PlayerPalette {
 }
 
 struct Player: Identifiable {
-    let id: Int
+    /// The player's slot: 0 to 3 once the players are locked (in priority order), so colors stay steady.
+    /// On the "Who's playing?" screen it is a temporary number for each person in frame.
+    var id: Int
     var avatar: CGImage?
     var avatarQuality: Float = -1
     var score = 0
     var lastDelta = 0
     var lives = 3
+    /// Clean rounds in a row; the third adds GameEngine.fireBonus.
     var cleanStreak = 0
-    var doubleBonusNext = false
     var isReady = false
     var pose: Pose?
     var lastSeen: Double = 0
     var isAway = false
+    /// Set when face recognition matched a saved profile.
+    var profileID: UUID?
+    var profileName: String?
+    /// On the "Who's playing?" screen: the slot this player gets when the players are locked, so their
+    /// color doesn't change at that moment.
+    var colorSlot: Int?
 
-    var color: Color { PlayerPalette.color(id) }
-    var name: String { "P\(id + 1)" }
+    var color: Color { PlayerPalette.color(colorSlot ?? id) }
+    var name: String { profileName ?? "P\(id + 1)" }
 }
 
 // MARK: - Settings
@@ -195,19 +203,45 @@ enum CameraChoice: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+/// How the phone screen turns in tabletop mode. TV mode is always landscape.
+enum TabletopOrientation: String, Codable, CaseIterable, Identifiable {
+    case auto, portrait, landscape
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .auto: return "Follow the phone"
+        case .portrait: return "Portrait"
+        case .landscape: return "Landscape"
+        }
+    }
+}
+
 struct GameSettings: Codable, Equatable {
-    var camera: CameraChoice = .back
+    var camera: CameraChoice = .ultraWide
     var mirrorView = true
     /// -1 = automatic, otherwise a fixed rotation in degrees (0, 90, 180, 270).
     var cameraRotation = -1
     /// Phone on a table, game on the phone's own (front) screen, back wide camera, upper-body scoring.
     var tabletop = false
+    /// Tabletop only: portrait, landscape, or follow how the phone is held.
+    var tabletopOrientation: TabletopOrientation = .auto
     var announcer = true
     var upperBodyOnly = false
     var tvDelay: Double = 0.4
     var roundsPerMatch = 6
+    /// Seconds the main player holds their hand on a choice to pick it (staging and results screens). Typed in
+    /// on the phone, to a tenth of a second.
+    var pointerHold: Double = 3
+    /// Shorter than a second, a hand passing over a tile would pick it.
+    static let holdRange: ClosedRange<Double> = 1...10
 
-    private static let key = "JomSnap.settings.v5"
+    /// "3", "1.5": seconds without a trailing ".0".
+    static func secondsText(_ v: Double) -> String {
+        let tenths = (v * 10).rounded()
+        return tenths.truncatingRemainder(dividingBy: 10) == 0 ? String(Int(tenths / 10)) : String(format: "%.1f", tenths / 10)
+    }
+
+    private static let key = "JomSnap.settings.v6"
 
     static func load() -> GameSettings {
         guard let data = UserDefaults.standard.data(forKey: key),
@@ -217,6 +251,28 @@ struct GameSettings: Codable, Equatable {
 
     func save() {
         if let data = try? JSONEncoder().encode(self) { UserDefaults.standard.set(data, forKey: Self.key) }
+    }
+}
+
+extension GameSettings {
+    /// Reads saved settings one field at a time: a field added in a later version (or one that can't be read)
+    /// falls back to its default instead of resetting every setting.
+    init(from decoder: Decoder) throws {
+        self.init()
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        func read<T: Decodable>(_ key: CodingKeys, _ value: inout T) {
+            if let v = try? c.decodeIfPresent(T.self, forKey: key) { value = v }
+        }
+        read(.camera, &camera)
+        read(.mirrorView, &mirrorView)
+        read(.cameraRotation, &cameraRotation)
+        read(.tabletop, &tabletop)
+        read(.tabletopOrientation, &tabletopOrientation)
+        read(.announcer, &announcer)
+        read(.upperBodyOnly, &upperBodyOnly)
+        read(.tvDelay, &tvDelay)
+        read(.roundsPerMatch, &roundsPerMatch)
+        read(.pointerHold, &pointerHold)
     }
 }
 
@@ -239,6 +295,17 @@ struct Seg {
 
     func contains(_ p: CGPoint, tolerance: CGFloat = 1.0) -> Bool { distance(to: p) <= r * tolerance }
 
+    /// Distance in camera-height units: x is stretched by the image aspect (width / height),
+    /// so round shapes stay round on wide and tall screens. `r` is in the same units.
+    func distance(to p: CGPoint, aspect: CGFloat) -> CGFloat {
+        let a2 = CGPoint(x: a.x * aspect, y: a.y), b2 = CGPoint(x: b.x * aspect, y: b.y)
+        return Seg(a: a2, b: b2, r: r).distance(to: CGPoint(x: p.x * aspect, y: p.y))
+    }
+
+    func contains(_ p: CGPoint, aspect: CGFloat, tolerance: CGFloat = 1.0) -> Bool {
+        distance(to: p, aspect: aspect) <= r * tolerance
+    }
+
     func scaled(about c: CGPoint, by s: CGFloat) -> Seg {
         Seg(a: CGPoint(x: c.x + (a.x - c.x) * s, y: c.y + (a.y - c.y) * s),
             b: CGPoint(x: c.x + (b.x - c.x) * s, y: c.y + (b.y - c.y) * s),
@@ -247,10 +314,56 @@ struct Seg {
 }
 
 enum DrawItem {
+    // Positions are normalized to the camera image; sizes (r, radius, size) are in camera-height units.
     case box(CGRect, solid: Bool, alpha: Double, look: BoxLook)
     case goodie(center: CGPoint, radius: CGFloat, solid: Bool, collected: Bool)
-    case light(green: Bool)
     case facePrompt(Int, live: Bool)
+    /// Statue Tag: one watcher (0...4, a StatueWatcher), how far it has turned to face the players (0 = its back,
+    /// 1 = facing them, negative while it turns back again), which of the `count` watchers it is (they stand in a
+    /// row along the top), and from stage 7 the pose to freeze in (on the first watcher's item only).
+    case watcher(look: Int, facing: Double, slot: Int, count: Int, card: [Joint: CGPoint], label: String)
+    /// Hole in the Wall: a wall with body-shaped holes, one per player. `owners` holds each hole's player slot
+    /// (-1 = nobody), so the hole is outlined in that player's color. `approach` 0...1 grows the wall toward the
+    /// players; `look` is the world (brick, wood, ice, stone, metal).
+    case wall(holes: [[Seg]], owners: [Int], approach: Double, solid: Bool, look: Int)
+    /// "Don't touch!": a red glow, a ring and a crossed-out hand around something to stay away from (drawn under it).
+    case avoid(center: CGPoint, size: CGFloat)
+    /// Laser Grid: one laser; `hue` is the world's laser color. Until the snap only its two emitters and a dotted
+    /// line show (faint while a blinking laser is off, `armed` false); `fire` = the beam shoots (the snapshot).
+    case laser(Seg, armed: Bool, fire: Bool, hue: Int)
+    /// Paint Splat: a falling paint ball for team 0 or 1, or -1 for black ink.
+    case blob(center: CGPoint, radius: CGFloat, team: Int, popped: Bool, ghost: Bool)
+    /// Paint Splat: the color a player pops, over their head.
+    case badge(center: CGPoint, radius: CGFloat, team: Int)
+    /// Hot Potato: the hot item (a HotItem) and how much of its fuse is left (1 = full).
+    case bomb(center: CGPoint, radius: CGFloat, fuse: Double, landed: Bool, look: Int)
+    /// Mirror Me: the pose to copy, as joint points inside a unit square (empty = hidden, copy from memory).
+    case mirrorTarget(points: [Joint: CGPoint], color: Int, live: Bool, label: String)
+    /// Team Shape: tokens to cover; `covered` is filled in after judging. `token` is the picture.
+    case shapeTarget(dots: [CGPoint], covered: [Bool], radius: CGFloat, solid: Bool, label: String, token: String)
+    /// Rhythm Dodge and Boss Battle: a zone that slams down (`warn` = still a warning). Rhythm Dodge drops a
+    /// stack of `crate` pictures; Boss Battle's slams (no crate) are the boss's energy blasts.
+    case slam(CGRect, warn: Bool, alpha: Double, crate: String?)
+    /// Rhythm Dodge: beat counter and combo.
+    case beatMeter(beat: Int, total: Int, combo: Int)
+    /// Boss Battle: the boss, its health (0...1) and which boss of the match it is. `charge` 0...1 is how far it
+    /// has charged up its lightning (sparks and glow grow towards the snap).
+    case boss(center: CGPoint, size: CGFloat, hp: Double, level: Int, hurt: Bool, charge: Double, sprite: String)
+    /// Boss Battle: a target to punch.
+    case weakPoint(center: CGPoint, radius: CGFloat, hit: Bool, solid: Bool)
+    /// Rubber Band Jump: the band at height y, the knot sweeping along it, and whether to jump (low) or duck (high).
+    case band(y: CGFloat, knotX: CGFloat, low: Bool, solid: Bool, look: Int)
+    /// A picture from the asset catalog (a rendered Kenney model), `size` wide and tall, turned by `angle` degrees.
+    case sprite(name: String, center: CGPoint, size: CGFloat, alpha: Double, angle: Double)
+    /// Points or a word popping up ("+2", "SAVE!"): green when good, red when not. `size` is the text height.
+    case popText(center: CGPoint, text: String, good: Bool, size: CGFloat)
+    /// Super Save: where a ball will land, in the keeper's color.
+    case target(center: CGPoint, radius: CGFloat, color: Int, solid: Bool)
+    /// Pop-Up Pals: a pal in its hole. `rise` 0...1 is how far it is out; state 0 = up, 1 = bopped, 2 = bopped a spiky one.
+    case pal(center: CGPoint, radius: CGFloat, sprite: String, rise: Double, state: Int)
+    /// Rocket Pump: a player's rocket and fuel gauge (0...1, the green zone zoneLo...zoneHi). State at the snapshot:
+    /// 0 on the pad, 1 lifting off, 2 overfilled and wobbling.
+    case rocket(center: CGPoint, size: CGFloat, fuel: Double, zoneLo: Double, zoneHi: Double, color: Int, gauge: Bool, state: Int, sprite: String)
 }
 
 // MARK: - Round results and snapshots
@@ -265,6 +378,38 @@ struct RoundResult {
     var clean = false
     var streakEligible = false
     var lostLife = false
+    /// The round line by line for the points screen. They add up to `total` once the engine has added the
+    /// 0-to-10 limit and the streak bonus (GameEngine.finishJudging).
+    var lines: [ScoreLine] = []
+}
+
+/// One line on the points screen: what a player touched or did in a round, and the points it added or took off
+/// (Kelvin, 2026-12-11: "include what was touched and the points added or deducted").
+struct ScoreLine: Hashable {
+    var text: String
+    var points: Int
+    /// A picture of what was touched or caught (a rendered Kenney model in the asset catalog), if there is one.
+    var art: String?
+    /// Otherwise an SF Symbol.
+    var symbol: String?
+
+    init(_ text: String, _ points: Int, art: String? = nil, symbol: String? = nil) {
+        self.text = text
+        self.points = points
+        self.art = art
+        self.symbol = symbol
+    }
+
+    static func notSeen() -> ScoreLine { ScoreLine("Not seen at the snap", 0, symbol: "eye.slash.fill") }
+}
+
+extension RoundResult {
+    /// A player the camera couldn't see at the snapshot.
+    static var notSeen: RoundResult {
+        var r = RoundResult(note: "Not seen")
+        r.lines = [.notSeen()]
+        return r
+    }
 }
 
 struct Snapshot: Identifiable {

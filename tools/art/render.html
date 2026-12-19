@@ -1,0 +1,85 @@
+<!DOCTYPE html><html><body style="margin:0;background:transparent">
+<script type="importmap">{"imports":{"three":"./three/build/three.module.js","three/addons/":"./three/examples/jsm/"}}</script>
+<script type="module">
+import * as THREE from 'three';
+import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
+window.renderModel = async (url, size, yaw, pitch, anim, t) => {
+  const renderer = new THREE.WebGLRenderer({antialias:true, alpha:true, preserveDrawingBuffer:true});
+  renderer.setPixelRatio(1); renderer.setSize(size, size);
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  renderer.toneMapping = THREE.NoToneMapping;
+  renderer.shadowMap.enabled = false;
+  document.body.innerHTML=''; document.body.appendChild(renderer.domElement);
+  const scene = new THREE.Scene();
+  scene.add(new THREE.HemisphereLight(0xffffff, 0xb0a090, 1.6));
+  const key = new THREE.DirectionalLight(0xffffff, 2.2); key.position.set(3,5,4); scene.add(key);
+  const rim = new THREE.DirectionalLight(0xffeedd, 0.8); rim.position.set(-4,2,-3); scene.add(rim);
+  const gltf = await new GLTFLoader().loadAsync(url);
+  const obj = gltf.scene; obj.rotation.y = yaw*Math.PI/180; scene.add(obj);
+  posePart(obj, gltf, anim, t);
+  obj.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(obj);
+  const c = box.getCenter(new THREE.Vector3()), s = box.getSize(new THREE.Vector3());
+  const r = s.length()/2;
+  const cam = new THREE.PerspectiveCamera(22, 1, 0.01, 100);
+  const p = pitch*Math.PI/180, d = r/Math.sin(11*Math.PI/180)*0.9;
+  cam.position.set(c.x, c.y + d*Math.sin(p), c.z + d*Math.cos(p)); cam.lookAt(c);
+  renderer.render(scene, cam);
+  return renderer.domElement.toDataURL('image/png');
+};
+
+// Puts a model in one frame of one of its animations (Kenney characters stand in a T-pose otherwise).
+function posePart(obj, gltf, anim, t) {
+  if (!anim) return;
+  const clip = gltf.animations.find(a => a.name === anim);
+  if (!clip) { console.log('no animation ' + anim); return; }
+  const mixer = new THREE.AnimationMixer(obj);
+  mixer.clipAction(clip).play();
+  mixer.setTime(t ?? 0);
+  obj.updateMatrixWorld(true);
+}
+// Several models in one picture. Each part: {url, pos:[x,y,z], scale, rot (degrees about y), stack}.
+// A part with stack:true sits on top of everything placed before it (its bottom at their top).
+window.renderParts = async (parts, size, yaw, pitch) => {
+  const renderer = new THREE.WebGLRenderer({antialias:true, alpha:true, preserveDrawingBuffer:true});
+  renderer.setPixelRatio(1); renderer.setSize(size, size);
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  renderer.toneMapping = THREE.NoToneMapping;
+  document.body.innerHTML=''; document.body.appendChild(renderer.domElement);
+  const scene = new THREE.Scene();
+  scene.add(new THREE.HemisphereLight(0xffffff, 0xb0a090, 1.6));
+  const key = new THREE.DirectionalLight(0xffffff, 2.2); key.position.set(3,5,4); scene.add(key);
+  const rim = new THREE.DirectionalLight(0xffeedd, 0.8); rim.position.set(-4,2,-3); scene.add(rim);
+  const group = new THREE.Group(); scene.add(group);
+  let top = null;
+  for (const p of parts) {
+    const gl = await new GLTFLoader().loadAsync(p.url);
+    const g = gl.scene;
+    posePart(g, gl, p.anim, p.t);
+    const s = p.scale ?? 1; g.scale.set(s, s, s);
+    g.rotation.y = (p.rot ?? 0) * Math.PI/180;
+    const pos = p.pos ?? [0,0,0]; g.position.set(pos[0], pos[1], pos[2]);
+    g.updateMatrixWorld(true);
+    if (p.stack && top !== null) {
+      const b = new THREE.Box3().setFromObject(g);
+      g.position.y += top - b.min.y + (p.gap ?? 0);
+      g.updateMatrixWorld(true);
+    }
+    group.add(g);
+    const b = new THREE.Box3().setFromObject(g);
+    top = top === null ? b.max.y : Math.max(top, b.max.y);
+  }
+  group.rotation.y = yaw*Math.PI/180;
+  group.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(group);
+  const c = box.getCenter(new THREE.Vector3()), sz = box.getSize(new THREE.Vector3());
+  const r = sz.length()/2;
+  const cam = new THREE.PerspectiveCamera(22, 1, 0.01, 100);
+  const pp = pitch*Math.PI/180, d = r/Math.sin(11*Math.PI/180)*0.9;
+  cam.position.set(c.x, c.y + d*Math.sin(pp), c.z + d*Math.cos(pp)); cam.lookAt(c);
+  renderer.render(scene, cam);
+  return renderer.domElement.toDataURL('image/png');
+};
+
+window.ready = true;
+</script></body></html>

@@ -1,0 +1,248 @@
+name: Simulator screenshots
+
+# Runs the real app (Debug build) in an iPhone simulator and saves screenshots as a workflow artifact.
+# It makes no IPA and no release. The simulator has no camera, so the staging screen uses the
+# Debug-only screenshot demo (a plain room picture with three pretend bodies; see ScreenshotDemo).
+# Started by hand, or by a push whose commit message contains [shots] (workflow_dispatch only works once
+# this file is on main).
+on:
+  workflow_dispatch:
+  push:
+    branches: ['claude/**']
+
+permissions:
+  contents: read
+
+jobs:
+  shots:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[shots]')
+    # GitHub's Xcode 27 machines sometimes never pick a job up, so the screenshots use macos-26 and Xcode 26.6.
+    # SDK_BEFORE_IOS27 leaves out the one iOS 27 call (the TV scene accessory; the simulator has no AirPlay).
+    # The xcode27 job below checks that everything compiles with the IPA build's Xcode.
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select Xcode
+        run: |
+          PICK=/Applications/Xcode_26.6.0.app
+          test -d "$PICK" || { echo "Pinned $PICK is missing on this runner"; exit 1; }
+          echo "Using $PICK"
+          sudo xcode-select -s "$PICK/Contents/Developer"
+          xcodebuild -version
+
+      - name: Install XcodeGen
+        timeout-minutes: 5
+        run: |
+          curl -fsSL -o /tmp/xcodegen.zip https://github.com/yonaskolb/XcodeGen/releases/download/2.49.0/xcodegen.zip
+          unzip -q /tmp/xcodegen.zip -d /tmp/xcodegen
+          echo "/tmp/xcodegen/xcodegen/bin" >> "$GITHUB_PATH"
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Pick and boot a simulator
+        run: |
+          xcrun simctl list devices available
+          UDID=$(xcrun simctl list devices available -j | python3 -c '
+          import json,sys
+          d=json.load(sys.stdin)["devices"]
+          c=[x for r,l in d.items() if "iOS" in r for x in l]
+          pro=[x for x in c if x["name"].startswith("iPhone") and "Pro" in x["name"] and "Max" not in x["name"]]
+          ph=[x for x in c if x["name"].startswith("iPhone")]
+          print((pro or ph)[-1]["udid"])')
+          echo "SIM=$UDID" >> "$GITHUB_ENV"
+          xcrun simctl boot "$UDID"
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl status_bar "$UDID" override --time "9:41" --batteryState charged --batteryLevel 100 || true
+
+      - name: Build for the simulator (Debug)
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project JomSnap.xcodeproj \
+            -scheme JomSnap \
+            -configuration Debug \
+            -destination "id=$SIM" \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            OTHER_SWIFT_FLAGS='$(inherited) -DSDK_BEFORE_IOS27' \
+            build > build.log 2>&1 || { grep -E "error:" -A3 build.log | head -200; echo "BUILD FAILED"; exit 1; }
+          grep -E "\*\* BUILD (SUCCEEDED|FAILED)" build.log || true
+          test -x build/Build/Products/Debug-iphonesimulator/JomSnap.app/JomSnap
+
+      - name: Take screenshots
+        # The crash log shots and the crash test add about three minutes to the Dodge & Grab clips.
+        timeout-minutes: 25
+        # A commit message with [quick] skips the crash test and the Dodge & Grab clips (about 6 minutes).
+        env:
+          QUICK: ${{ contains(github.event.head_commit.message, '[quick]') }}
+        run: |
+          APP=build/Build/Products/Debug-iphonesimulator/JomSnap.app
+          BID=$(/usr/libexec/PlistBuddy -c "Print CFBundleIdentifier" "$APP/Info.plist")
+          xcrun simctl install "$SIM" "$APP"
+          xcrun simctl privacy "$SIM" grant camera "$BID" || true
+          mkdir -p shots
+          # shot <name> <scene> <portrait YES|NO> <wait seconds> [screen aspect, width / height]
+          # The optional aspect letterboxes the app to another screen shape, e.g. the iPhone Duo's (about 1.42).
+          shot() {
+            xcrun simctl terminate "$SIM" "$BID" 2>/dev/null || true
+            xcrun simctl launch "$SIM" "$BID" -JomSnapDemo "$2" -JomSnapDemoPortrait "$3" -JomSnapDemoAspect "${5:-0}"
+            sleep "$4"
+            xcrun simctl io "$SIM" screenshot "shots/$1.png"
+            # The simulator saves the screen the way the phone is held upright; turn landscape shots around.
+            if [ "$3" = "NO" ]; then sips -r 270 "shots/$1.png" >/dev/null; fi
+          }
+          # The very first launch adds the sample players, which is slow in the simulator and left the first
+          # shot blank, so warm up once and throw that picture away.
+          shot 00-warmup title NO 20
+          rm -f shots/00-warmup.png
+          shot 01-title-landscape title NO 8
+          shot 02-title-portrait title YES 8
+          # Who's playing?: two saved players found, one person who isn't a saved player.
+          shot 18-identify-landscape identify NO 10
+          shot 19-identify-portrait identify YES 10
+          shot 20-identify-duo-landscape identify NO 10 1.42
+          shot 21-identify-phone-controls controls YES 10
+          # The game picker a few seconds after the player on the right walked out of view.
+          shot 22-missing-player-landscape missing NO 12
+          shot 03-title-duo-landscape title NO 8 1.42
+          shot 04-title-duo-portrait title YES 8 0.704
+          shot 05-staging-landscape staging NO 9
+          shot 06-staging-portrait staging YES 9
+          shot 07-staging-duo-landscape staging NO 9 1.42
+          shot 08-players-landscape players NO 8
+          shot 09-settings-landscape settings NO 8
+          shot 10-results-landscape results NO 11
+          shot 11-results-portrait results YES 11
+          shot 15-crashlog-landscape crashlog NO 8
+          shot 16-crashlog-portrait crashlog YES 8
+          # 1.12: stage pickers, a get-ready card, and a round of every game (played the TV way) at a stage that
+          # shows its art. The game scene holds round 1 half way through its live part, so the picture is taken mid-play
+          # however long the launch takes. gshot <name> <scene> <game> <0-based stage> <seconds to wait>
+          gshot() {
+            xcrun simctl terminate "$SIM" "$BID" 2>/dev/null || true
+            xcrun simctl launch "$SIM" "$BID" -JomSnapDemo "$2" -JomSnapDemoPortrait NO -JomSnapDemoAspect 0 \
+              -JomSnapDemoMode "$3" -JomSnapDemoStage "$4" -JomSnapDemoRound 0 -JomSnapDemoFreeze 0.5
+            sleep "$5"
+            xcrun simctl io "$SIM" screenshot "shots/$1.png" && sips -r 270 "shots/$1.png" >/dev/null
+          }
+          gshot 23-stages-statue stages statueTag 0 9
+          gshot 24-stages-rocket stages rocketPump 0 9
+          gshot 25-intro-boss intro bossBattle 8 9
+          gshot 26-intro-dodge intro boxDodge 0 9
+          gshot 27-intro-statue intro statueTag 3 9
+          gshot 28-intro-save intro superSave 4 9
+          gshot 30-dodge game boxDodge 6 16
+          gshot 31-wall game holeInWall 4 16
+          gshot 32-statue game statueTag 2 16
+          gshot 33-faces game funnyFaces 3 16
+          gshot 34-laser game laserGrid 5 16
+          gshot 35-mirror game mirrorMe 6 16
+          gshot 36-paint game paintSplat 4 16
+          gshot 37-potato game hotPotato 4 16
+          gshot 38-band game rubberBand 4 16
+          gshot 39-team game teamShape 2 16
+          gshot 40-rhythm game rhythmDodge 6 16
+          gshot 41-boss game bossBattle 8 16
+          gshot 42-save game superSave 2 16
+          gshot 43-pals game popUpPals 4 16
+          gshot 44-rocket game rocketPump 0 16
+          # 1.13: "Joooom... SNAP!" and the points screen. hshot <name> <game> <0-based stage> <seconds> <extra launch arguments>
+          # (-JomSnapDemoFreeze holds the live part, -JomSnapDemoHold snap holds the snap moment at -JomSnapDemoSnapAt
+          # seconds, -JomSnapDemoHold scoreboard holds the points screen).
+          hshot() {
+            local name=$1 game=$2 stage=$3 wait=$4
+            shift 4
+            xcrun simctl terminate "$SIM" "$BID" 2>/dev/null || true
+            xcrun simctl launch "$SIM" "$BID" -JomSnapDemo game -JomSnapDemoPortrait NO -JomSnapDemoAspect 0 \
+              -JomSnapDemoMode "$game" -JomSnapDemoStage "$stage" -JomSnapDemoRound 0 "$@"
+            sleep "$wait"
+            xcrun simctl io "$SIM" screenshot "shots/$name.png" && sips -r 270 "shots/$name.png" >/dev/null
+          }
+          hshot 50-wall-jooom holeInWall 2 16 -JomSnapDemoFreeze 0.85
+          hshot 51-wall-shutter holeInWall 2 26 -JomSnapDemoHold snap -JomSnapDemoSnapAt 0.03
+          hshot 52-wall-snap holeInWall 2 26 -JomSnapDemoHold snap -JomSnapDemoSnapAt 0.5
+          hshot 53-laser-jooom laserGrid 4 16 -JomSnapDemoFreeze 0.7
+          hshot 54-laser-snap laserGrid 4 26 -JomSnapDemoHold snap -JomSnapDemoSnapAt 0.5
+          hshot 55-boss-ohhh bossBattle 8 16 -JomSnapDemoFreeze 0.8
+          hshot 56-boss-lightning bossBattle 8 26 -JomSnapDemoHold snap -JomSnapDemoSnapAt 0.4
+          hshot 57-points-dodge boxDodge 4 32 -JomSnapDemoHold scoreboard
+          hshot 58-points-boss bossBattle 8 32 -JomSnapDemoHold scoreboard
+          hshot 59-points-statue statueTag 3 40 -JomSnapDemoHold scoreboard
+          # Statue Tag played on (two watchers): pictures a few seconds apart, dancing, a watcher turning, a freeze.
+          xcrun simctl terminate "$SIM" "$BID" 2>/dev/null || true
+          xcrun simctl launch "$SIM" "$BID" -JomSnapDemo game -JomSnapDemoPortrait NO -JomSnapDemoAspect 0 \
+            -JomSnapDemoMode statueTag -JomSnapDemoStage 3 -JomSnapDemoRound 0
+          sleep 9
+          for k in a b c d e f; do
+            xcrun simctl io "$SIM" screenshot "shots/60-statue-$k.png" && sips -r 270 "shots/60-statue-$k.png" >/dev/null
+            sleep 1.5
+          done
+          if [ "$QUICK" = "true" ]; then ls -la shots; exit 0; fi
+          # Crash on purpose, then reopen Settings: the game's own log should hold the crash and its date.
+          xcrun simctl terminate "$SIM" "$BID" 2>/dev/null || true
+          xcrun simctl launch "$SIM" "$BID" -JomSnapDemo crashtest -JomSnapDemoPortrait NO -JomSnapDemoAspect 0
+          sleep 10
+          shot 17-after-crash-test crashlog NO 8
+          DATA=$(xcrun simctl get_app_container "$SIM" "$BID" data)
+          mkdir -p shots/logs && cp -R "$DATA/Documents/Logs/." shots/logs/ || true
+          # Dodge & Grab, played the TV way: a screen recording of one round (to show which boxes move and
+          # which sit still) with two screenshots taken along the way. clip <name> <0-based round>
+          clip() {
+            xcrun simctl terminate "$SIM" "$BID" 2>/dev/null || true
+            xcrun simctl launch "$SIM" "$BID" -JomSnapDemo dodge -JomSnapDemoPortrait NO -JomSnapDemoAspect 0 -JomSnapDemoRound "$2"
+            xcrun simctl io "$SIM" recordVideo --codec=h264 --force "shots/$1.mp4" &
+            REC=$!
+            sleep 6
+            xcrun simctl io "$SIM" screenshot "shots/$1-a.png" && sips -r 270 "shots/$1-a.png" >/dev/null
+            sleep 2
+            xcrun simctl io "$SIM" screenshot "shots/$1-b.png" && sips -r 270 "shots/$1-b.png" >/dev/null
+            sleep 10
+            kill -INT "$REC" || true
+            wait "$REC" || true
+          }
+          clip 12-dodge-round1 0
+          clip 13-dodge-round3 2
+          clip 14-dodge-round5 4
+          ls -la shots
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots
+          path: shots/
+
+  xcode27:
+    # Compile check with the IPA build's runner and Xcode (no screenshots, no IPA). A commit message with
+    # [compile] runs only this job (about 2 minutes), for a quick check while working.
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[shots]') || contains(github.event.head_commit.message, '[compile]')
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select Xcode
+        run: |
+          PICK=/Applications/Xcode_27.2.0.app
+          test -d "$PICK" || { echo "Pinned $PICK is missing on this runner"; exit 1; }
+          sudo xcode-select -s "$PICK/Contents/Developer"
+          xcodebuild -version
+
+      - name: Install XcodeGen
+        timeout-minutes: 5
+        run: |
+          curl -fsSL -o /tmp/xcodegen.zip https://github.com/yonaskolb/XcodeGen/releases/download/2.49.0/xcodegen.zip
+          unzip -q /tmp/xcodegen.zip -d /tmp/xcodegen
+          echo "/tmp/xcodegen/xcodegen/bin" >> "$GITHUB_PATH"
+
+      - name: Build for a device (Release, unsigned)
+        run: |
+          xcodegen generate
+          set -o pipefail
+          xcodebuild -project JomSnap.xcodeproj -scheme JomSnap -configuration Release -sdk iphoneos \
+            -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build > build.log 2>&1 || { grep -E "error:" -A3 build.log | head -200; echo "BUILD FAILED"; exit 1; }
+          test -x build/Build/Products/Release-iphoneos/JomSnap.app/JomSnap

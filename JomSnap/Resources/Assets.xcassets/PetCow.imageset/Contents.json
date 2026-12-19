@@ -1,0 +1,12 @@
+{
+  "images": [
+    {
+      "filename": "PetCow.png",
+      "idiom": "universal"
+    }
+  ],
+  "info": {
+    "author": "xcode",
+    "version": 1
+  }
+}

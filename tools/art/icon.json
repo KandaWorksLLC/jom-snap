@@ -1,0 +1,49 @@
+[
+ {
+  "out": "AppIcon.png",
+  "size": 1024,
+  "bgTop": "#ff4f86",
+  "bgBottom": "#ffa21f",
+  "rayX": 0.5,
+  "rayY": 0.45,
+  "rays": 14,
+  "rayAlpha": 0.1,
+  "cardW": 1.14,
+  "cardH": 1.2,
+  "border": 0.07,
+  "bottom": 0.21,
+  "tilt": -7,
+  "cardX": 0,
+  "cardY": -0.07,
+  "foxH": 0.98,
+  "foxYaw": -16,
+  "foxRoll": 0,
+  "foxX": 0.02,
+  "foxY": -0.5,
+  "foxZ": 0.25,
+  "stars": [
+   {
+    "x": 0.55,
+    "y": 0.53,
+    "z": 0.4,
+    "h": 0.33,
+    "rx": 10,
+    "ry": -20,
+    "rz": -14
+   },
+   {
+    "x": -0.6,
+    "y": 0.36,
+    "z": 0.3,
+    "h": 0.18,
+    "rx": 10,
+    "ry": 25,
+    "rz": 12
+   }
+  ],
+  "fov": 30,
+  "camY": 0.0,
+  "camZ": 3.3,
+  "lookY": 0.0
+ }
+]

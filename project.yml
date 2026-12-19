@@ -7,8 +7,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "1.6.0"
-    CURRENT_PROJECT_VERSION: "8"
+    MARKETING_VERSION: "1.13.0"
+    CURRENT_PROJECT_VERSION: "17"
 targets:
   JomSnap:
     type: application
@@ -26,12 +26,17 @@ targets:
         UILaunchScreen:
           UIColorName: ""
         UIStatusBarHidden: true
+        # The game's own log (Documents/Logs, see Diagnostics.swift) shows up in the Files app.
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
         UIViewControllerBasedStatusBarAppearance: true
         UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
         UIApplicationSceneManifest:
-          UIApplicationSupportsMultipleScenes: false
+          # Must be true, or iOS never creates the TV scene and just mirrors the phone over AirPlay.
+          UIApplicationSupportsMultipleScenes: true
           UISceneConfigurations:
             UIWindowSceneSessionRoleApplication:
               - UISceneConfigurationName: Phone
