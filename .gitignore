@@ -3,3 +3,10 @@ build/
 out/
 DerivedData/
 .DS_Store
+*.ipa
+*.xcarchive
+xcuserdata/
+*.mobileprovision
+*.p8
+*.p12
+.env

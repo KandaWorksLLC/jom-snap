@@ -220,6 +220,31 @@ struct GameSettings: Codable, Equatable {
     }
 }
 
+extension GameSettings {
+    enum CodingKeys: String, CodingKey {
+        case camera, mirrorView, cameraRotation, tabletop, announcer, upperBodyOnly, tvDelay, roundsPerMatch
+    }
+
+    /// Per-field decoding with defaults, so adding/removing a field in a future version
+    /// (or sideloading an older build over newer settings) keeps the rest intact.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = GameSettings()
+        camera = try c.decodeIfPresent(CameraChoice.self, forKey: .camera) ?? d.camera
+        mirrorView = try c.decodeIfPresent(Bool.self, forKey: .mirrorView) ?? d.mirrorView
+        cameraRotation = try c.decodeIfPresent(Int.self, forKey: .cameraRotation) ?? d.cameraRotation
+        tabletop = try c.decodeIfPresent(Bool.self, forKey: .tabletop) ?? d.tabletop
+        announcer = try c.decodeIfPresent(Bool.self, forKey: .announcer) ?? d.announcer
+        upperBodyOnly = try c.decodeIfPresent(Bool.self, forKey: .upperBodyOnly) ?? d.upperBodyOnly
+        tvDelay = try c.decodeIfPresent(Double.self, forKey: .tvDelay) ?? d.tvDelay
+        roundsPerMatch = try c.decodeIfPresent(Int.self, forKey: .roundsPerMatch) ?? d.roundsPerMatch
+        // Never trust persisted values blindly.
+        if ![-1, 0, 90, 180, 270].contains(cameraRotation) { cameraRotation = -1 }
+        tvDelay = min(max(tvDelay, 0), 1.5)
+        roundsPerMatch = min(max(roundsPerMatch, 3), 10)
+    }
+}
+
 // MARK: - Shapes drawn on screen
 
 /// A thick line segment with round ends (a capsule); a == b makes a circle.

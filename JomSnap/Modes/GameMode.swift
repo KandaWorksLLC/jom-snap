@@ -115,6 +115,8 @@ protocol GameMode: AnyObject {
     var needsOutlines: Bool { get }
     var needsFaces: Bool { get }
     func setFaces(_ faces: [Int: VisionJobs.FaceReading])
+    /// The moment (seconds from telegraph start) the snapshot froze, for early skips.
+    func setFreezeTime(_ t: Double)
     func startRound(_ ctx: RoundContext)
     func tick(phase: RoundPhase, elapsed: Double, players: [Player])
     func items(phase: RoundPhase, progress: Double) -> [DrawItem]
@@ -126,6 +128,7 @@ extension GameMode {
     var needsOutlines: Bool { false }
     var needsFaces: Bool { false }
     func setFaces(_ faces: [Int: VisionJobs.FaceReading]) {}
+    func setFreezeTime(_ t: Double) {}
     func tick(phase: RoundPhase, elapsed: Double, players: [Player]) {}
 }
 
@@ -205,10 +208,17 @@ final class BoxDodgeMode: GameMode {
     private var xRange: ClosedRange<CGFloat> = 0.03...0.97
     private var yRange: ClosedRange<CGFloat> = 0.1...0.95
     private var tabletop = false
+    /// When the snapshot froze; nil means the round ran to its natural end.
+    private var freezeTime: Double?
+
+    func setFreezeTime(_ t: Double) {
+        freezeTime = min(max(t, 0), endTime)
+    }
 
     func startRound(_ ctx: RoundContext) {
         stage = ctx.stage
         collected = []
+        freezeTime = nil
         let r = ctx.round
         telegraphDuration = max(2.0, 2.8 - Double(r) * 0.08) + ctx.settings.tvDelay
         liveDuration = max(3.2, 4.2 - Double(r) * 0.1)
@@ -294,7 +304,7 @@ final class BoxDodgeMode: GameMode {
         switch phase {
         case .telegraph: t = progress * telegraphDuration
         case .live: t = telegraphDuration + progress * liveDuration
-        case .frozen: t = endTime
+        case .frozen: t = freezeTime ?? endTime
         }
         let solid = phase != .telegraph
         let alpha = phase == .telegraph ? 0.35 + 0.65 * progress : 1
@@ -306,13 +316,17 @@ final class BoxDodgeMode: GameMode {
     }
 
     func judge(poses: [Int: Pose], outlines: [Int: [CGPoint]], players: [Player], settings: GameSettings) -> [Int: RoundResult] {
-        let finals = boxes.map { rect($0, t: endTime) }
-        let stars = goodies.map { (center($0, t: endTime), $0.radius) }
+        let t = freezeTime ?? endTime
+        let finals = boxes.map { rect($0, t: t) }
+        let stars = goodies.map { (center($0, t: t), $0.radius) }
         let parts = BodyPart.scored(upperBodyOnly: settings.upperBodyOnly || tabletop)
         var out: [Int: RoundResult] = [:]
         for p in players {
             guard let pose = poses[p.id] else {
-                out[p.id] = RoundResult(note: "Not seen")
+                // Hiding at the snap breaks the clean streak instead of preserving it.
+                var r = RoundResult(note: "Not seen")
+                r.streakEligible = true
+                out[p.id] = r
                 continue
             }
             var hit = Set<BodyPart>()
@@ -462,7 +476,8 @@ final class StatueTagMode: GameMode {
         for p in players {
             var r = RoundResult()
             let didDance = (danced[p.id] ?? 0) >= danceNeeded
-            if baseline[p.id] == nil {
+            if baseline[p.id] == nil || poses[p.id] == nil {
+                // Stepping out of frame during the freeze earns nothing.
                 r.note = "Not seen"
             } else if (maxMotion[p.id] ?? 0) > freezeLimit {
                 r.hitPoints = moved[p.id] ?? []

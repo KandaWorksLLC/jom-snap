@@ -4,6 +4,7 @@ import SwiftUI
 struct PhoneRootView: View {
     @ObservedObject var engine: GameEngine
     @State private var showPanel = false
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         Group {
@@ -58,6 +59,14 @@ struct PhoneRootView: View {
             }
         }
         .persistentSystemOverlays(.hidden)
+        .onChange(of: scenePhase) { _, phase in
+            // Brightness is device-global: never leave the phone dimmed outside the app.
+            if phase != .active {
+                ScreenDimmer.restore()
+            } else if engine.tvConnected && !engine.settings.tabletop && !showPanel {
+                ScreenDimmer.dim()
+            }
+        }
     }
 }
 
