@@ -4,8 +4,15 @@ name: Build IPA
 on:
   workflow_dispatch:
 
+# Least privilege: only the release job may write. The build jobs run third-party
+# tooling (XcodeGen) and must not hold a write token.
 permissions:
-  contents: write
+  contents: read
+
+env:
+  # Pinned XcodeGen release. Bump deliberately after checking the release exists;
+  # do not float on "latest". (No checksum pinned yet — add one when bumping.)
+  XCODEGEN_VERSION: "2.49.1"
 
 concurrency:
   group: build-${{ github.ref }}
@@ -13,6 +20,8 @@ concurrency:
 
 jobs:
   build:
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -29,6 +38,8 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Select Xcode
         run: |
@@ -46,7 +57,7 @@ jobs:
       - name: Install XcodeGen
         timeout-minutes: 5
         run: |
-          curl -fsSL -o /tmp/xcodegen.zip https://github.com/yonaskolb/XcodeGen/releases/latest/download/xcodegen.zip
+          curl -fsSL -o /tmp/xcodegen.zip "https://github.com/yonaskolb/XcodeGen/releases/download/${XCODEGEN_VERSION}/xcodegen.zip"
           unzip -q /tmp/xcodegen.zip -d /tmp/xcodegen
           echo "/tmp/xcodegen/xcodegen/bin" >> "$GITHUB_PATH"
 
@@ -64,7 +75,8 @@ jobs:
             -destination 'generic/platform=iOS' \
             -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
-            build | tee build.log | grep -E "error:|BUILD (SUCCEEDED|FAILED)" || true
+            build 2>&1 | tee build.log | grep -E "error:|BUILD (SUCCEEDED|FAILED)"
+          grep -q "BUILD SUCCEEDED" build.log
           test -d build/Build/Products/Release-iphoneos/JomSnap.app
 
       - name: Show compile errors
@@ -76,6 +88,7 @@ jobs:
           APP=build/Build/Products/Release-iphoneos/JomSnap.app
           VERSION=$(/usr/libexec/PlistBuddy -c "Print CFBundleShortVersionString" "$APP/Info.plist")
           codesign --force --sign - --timestamp=none "$APP"
+          codesign --verify --strict "$APP"
           codesign -dv "$APP" 2>&1 | head -5
           mkdir -p out/Payload
           cp -R "$APP" out/Payload/
@@ -94,6 +107,8 @@ jobs:
 
   release:
     needs: build
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -109,10 +124,13 @@ jobs:
           MAIN=$(ls dist/*.ipa | grep -v xcode16 | head -1)
           VERSION=$(basename "$MAIN" .ipa | sed -E 's/JomSnap-v//')
           TAG="v${VERSION}"
-          NOTES="IPA for sideloading (ad-hoc signed; Sideloadly, AltStore, SideStore or LiveContainer re-sign it with your Apple ID). If the main IPA won't open in your sideloading tool, try the -xcode16 one. Built from ${GITHUB_SHA::7}."
+          # Releases are immutable: never overwrite an existing version's IPAs.
+          # Bump MARKETING_VERSION in project.yml and run again.
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/*.ipa --clobber
-            gh release edit "$TAG" --notes "$NOTES"
-          else
-            gh release create "$TAG" dist/*.ipa --target "$GITHUB_SHA" --title "Jom Snap! $TAG" --notes "$NOTES"
+            echo "::error::Release $TAG already exists. Bump MARKETING_VERSION in project.yml before releasing again."
+            exit 1
           fi
+          (cd dist && sha256sum *.ipa > SHA256SUMS.txt)
+          cat dist/SHA256SUMS.txt
+          NOTES="IPA for sideloading (ad-hoc signed; Sideloadly, AltStore, SideStore or LiveContainer re-sign it with your Apple ID). If the main IPA won't open in your sideloading tool, try the -xcode16 one. Built from ${GITHUB_SHA::7}. Verify downloads against SHA256SUMS.txt."
+          gh release create "$TAG" dist/*.ipa dist/SHA256SUMS.txt --target "$GITHUB_SHA" --title "Jom Snap! $TAG" --notes "$NOTES"
