@@ -223,11 +223,18 @@ jobs:
           clip 14-dodge-round5 4
           ls -la shots
 
+      # In the run's own log too, so the result survives a failed upload (storage full).
+      - name: Crowd demo result
+        if: always()
+        run: grep -rh "Crowd demo" shots/logs || true
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: screenshots
           path: shots/
+          # Kelvin's Actions storage is small (0.5 GB) and one run is up to 145 MB.
+          retention-days: 3
 
   xcode27:
     # Compile check with the IPA build's runner and Xcode (no screenshots, no IPA). A commit message with

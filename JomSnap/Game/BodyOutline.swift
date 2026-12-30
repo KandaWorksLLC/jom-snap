@@ -180,6 +180,63 @@ enum OutlineMath {
         return out
     }
 
+    /// How much of each spot belongs to the players (0...255), for lifting them out of the room picture. Covers
+    /// `area`; spectators, the sofa and the room come out as 0. `size` is the longer side of the result.
+    static func cutout(players: [Int: Pose], others: [Pose], mask: PersonMask?, area: CGRect, aspect: CGFloat, size: Int = 480)
+        -> (width: Int, height: Int, alpha: [UInt8]) {
+        let wide = area.width * aspect, high = area.height
+        let long = max(wide, high)
+        guard long > 0, !players.isEmpty else { return (0, 0, []) }
+        let mine = players.values.flatMap { limbs($0, aspect: aspect) }
+        let rivals = others.flatMap { limbs($0, aspect: aspect) }
+        func spot(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: area.minX * aspect + x, y: area.minY + y) }
+
+        // Whose spot it is changes slowly, so it is worked out on a coarse grid and blended; the fine edge comes
+        // from the mask.
+        let cell = long / 120
+        let gw = Int((wide / cell).rounded(.up)) + 1, gh = Int((high / cell).rounded(.up)) + 1
+        var keep = [CGFloat](repeating: 0, count: gw * gh), body = keep
+        for y in 0..<gh {
+            for x in 0..<gw {
+                let p = spot(CGFloat(x) * cell, CGFloat(y) * cell)
+                var gap = CGFloat.infinity, r: CGFloat = 0
+                for l in mine {
+                    let d = distance(p, l) - l.r
+                    if d < gap { gap = d; r = l.r }
+                }
+                let loose = r * 1.3 + 0.012
+                guard gap < loose + cell else { continue }
+                // On a player's own body the player always wins: a hole there would show the game world through them.
+                if gap > 0, rivals.contains(where: { distance(p, $0) - $0.r < gap }) { continue }
+                keep[y * gw + x] = min(1, max(0, (loose - gap) / cell))
+                // With a mask only the core of each limb is certain; without one the whole limb is the body.
+                body[y * gw + x] = min(1, max(0, 0.5 - (gap + (mask == nil ? 0 : r * 0.45)) / cell))
+            }
+        }
+        func blend(_ g: [CGFloat], _ fx: CGFloat, _ fy: CGFloat) -> CGFloat {
+            let x = min(gw - 2, Int(fx)), y = min(gh - 2, Int(fy))
+            let tx = fx - CGFloat(x), ty = fy - CGFloat(y), i = y * gw + x
+            return (g[i] * (1 - tx) + g[i + 1] * tx) * (1 - ty) + (g[i + gw] * (1 - tx) + g[i + gw + 1] * tx) * ty
+        }
+        let w = max(2, Int(wide / long * CGFloat(size))), h = max(2, Int(high / long * CGFloat(size)))
+        var alpha = [UInt8](repeating: 0, count: w * h)
+        guard gw > 1, gh > 1 else { return (w, h, alpha) }
+        for y in 0..<h {
+            for x in 0..<w {
+                let px = (CGFloat(x) + 0.5) / CGFloat(w) * wide, py = (CGFloat(y) + 0.5) / CGFloat(h) * high
+                let k = blend(keep, px / cell, py / cell)
+                guard k > 0 else { continue }
+                var a = blend(body, px / cell, py / cell)
+                if let mask {
+                    let p = spot(px, py)
+                    a = max(a, mask.value(at: CGPoint(x: p.x / aspect, y: p.y)) * k)
+                }
+                alpha[y * w + x] = UInt8(min(255, max(0, a * 255)))
+            }
+        }
+        return (w, h, alpha)
+    }
+
     /// A light blur, twice: rounds off the grid's corners.
     private static func soften(_ f: [CGFloat], _ w: Int, _ h: Int) -> [CGFloat] {
         var a = f

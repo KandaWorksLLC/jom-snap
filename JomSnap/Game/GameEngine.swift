@@ -78,6 +78,10 @@ final class GameEngine: ObservableObject {
     /// The newest line around each player's body, for the game view.
     private(set) var outlines: [Int: BodyOutline] = [:]
     private var lastOutline: Double = 0
+    /// The players without their room, while the game world is on. Nil: show the real room (the setting is off, the
+    /// phone is too hot, or nobody is in view).
+    private(set) var cutout: PlayerCutout?
+    private var cutoutAt: Double = 0
     private let judgeQueue = DispatchQueue(label: "jomsnap.judge", qos: .userInitiated)
     private let faceQueue = DispatchQueue(label: "jomsnap.faces", qos: .utility)
     private var timer: Timer?
@@ -217,9 +221,15 @@ final class GameEngine: ObservableObject {
     private func updateOutlines(_ image: CGImage, _ now: Double) {
         guard [Phase.identify, .setup, .telegraph, .live, .results].contains(phase) else {
             outlines = [:]
+            cutout = nil
             return
         }
-        guard !outlineMaker.busy, now - lastOutline > (heat > 0 ? 0.2 : 0.08) else { return }
+        let world = settings.gameWorld && heat < 2
+        // Kept through a missed moment, so the world doesn't flash back to the room.
+        if !world || now - cutoutAt > 0.6 { cutout = nil }
+        // The game world needs the players as often as the phone can cut them out; a line can wait longer.
+        let every = world ? (heat > 0 ? 0.06 : 0) : (heat > 0 ? 0.2 : 0.08)
+        guard !outlineMaker.busy, now - lastOutline > every else { return }
         // On "Who's playing?" only the saved players light up.
         let ids = Set(players.filter { phase != .identify || $0.profileID != nil }.map(\.id))
         var mine: [Int: Pose] = [:]
@@ -233,9 +243,13 @@ final class GameEngine: ObservableObject {
         }
         lastOutline = now
         let lock = lockCount
-        outlineMaker.make(image: image, players: mine, others: rest, useCamera: heat < 2) { [weak self] made in
+        outlineMaker.make(image: image, players: mine, others: rest, useCamera: heat < 2, cutout: world) { [weak self] made, cut in
             guard let self, lock == self.lockCount else { return }
             self.outlines = made
+            if let cut, self.settings.gameWorld {
+                self.cutout = cut
+                self.cutoutAt = CACurrentMediaTime()
+            }
         }
     }
 
@@ -591,7 +605,7 @@ final class GameEngine: ObservableObject {
         players = list
         // The first sharp outline loads its model, which is slow: get that over with before the first snapshot.
         if let image = liveFrame, let first = list.compactMap(\.pose).first {
-            faceQueue.async { _ = OutlineMaker.shapes(image: image, players: [0: first], others: [], useCamera: true, sharp: true) }
+            faceQueue.async { _ = OutlineMaker.work(image: image, players: [0: first], others: [], useCamera: true, sharp: true, cutout: false) }
         }
         Diagnostics.log("Players locked: \(list.count)")
         SoundFX.shared.chime()
@@ -1488,8 +1502,9 @@ final class GameEngine: ObservableObject {
         for (id, o) in outlines {
             if let c = poses[id]?.center { lines[id] = BodyOutline(loops: o.shifted(to: c), center: c) }
         }
-        snapshot = Snapshot(image: image, items: items, poses: poses, results: [:], title: "", outlines: lines)
+        snapshot = Snapshot(image: image, items: items, poses: poses, results: [:], title: "", outlines: lines, cutout: cutout)
         let bystanders = tracker.unassigned
+        let world = settings.gameWorld
         let needsOutlines = mode.needsOutlines
         let needsFaces = mode.needsFaces
         let mode = self.mode
@@ -1511,7 +1526,7 @@ final class GameEngine: ObservableObject {
                 }
             }
             // The body line drawn on the photo is also what the games judge by, so what you see is what counts.
-            let shapes = OutlineMaker.shapes(image: image, players: poses, others: bystanders, useCamera: true, sharp: true)
+            let (shapes, cut) = OutlineMaker.work(image: image, players: poses, others: bystanders, useCamera: true, sharp: true, cutout: world)
             var outlines: [Int: [CGPoint]] = [:]
             if needsOutlines {
                 for (id, s) in shapes where s.seen > 0 { outlines[id] = s.fill }
@@ -1527,12 +1542,13 @@ final class GameEngine: ObservableObject {
                 self.judging = false
                 for (x, y) in swaps { self.tracker.swap(x, y) }
                 if needsFaces { mode.setFaces(faces) }
-                self.finishJudging(outlines: outlines, poses: poses, image: image, lines: lines)
+                self.finishJudging(outlines: outlines, poses: poses, image: image, lines: lines, cutout: cut)
             }
         }
     }
 
-    private func finishJudging(outlines: [Int: [CGPoint]], poses: [Int: Pose], image: CGImage?, lines: [Int: BodyOutline] = [:]) {
+    private func finishJudging(outlines: [Int: [CGPoint]], poses: [Int: Pose], image: CGImage?, lines: [Int: BodyOutline] = [:],
+                               cutout: PlayerCutout? = nil) {
         guard let image else { nextRound(); return }
         var results = mode.judge(poses: poses, outlines: outlines, players: activePlayers, settings: settings)
         var anyHit = false
@@ -1573,7 +1589,7 @@ final class GameEngine: ObservableObject {
             results[id] = r
         }
         items = mode.items(phase: .frozen, progress: 1)
-        let snap = Snapshot(image: image, items: items, poses: poses, results: results, title: "\(modeTitle) · Round \(round + 1)", outlines: lines)
+        let snap = Snapshot(image: image, items: items, poses: poses, results: results, title: "\(modeTitle) · Round \(round + 1)", outlines: lines, cutout: cutout)
         snapshot = snap
         snapshots.append(snap)
         if snapshots.count > 30 { snapshots.removeFirst() }
@@ -1796,7 +1812,7 @@ final class GameEngine: ObservableObject {
 /// `-JomSnapDemoFreeze <0...1>` (game: hold the round that far into its live part), `-JomSnapDemoHold snap|scoreboard`
 /// with `-JomSnapDemoSnapAt <seconds>` (game: hold the SNAP! moment that long after the snap, or the points screen).
 /// `-JomSnapDemoCrowd YES` (game) adds five people watching, one of them walking back and forth in front of the players,
-/// and logs how often each player's track was on the right body.
+/// and logs how often each player's track was on the right body. `-JomSnapDemoWorld YES` turns the game world on.
 /// Never in Release builds.
 enum ScreenshotDemo {
     static var scene: String? { UserDefaults.standard.string(forKey: "JomSnapDemo") }
@@ -1813,6 +1829,7 @@ enum ScreenshotDemo {
     static var freeze: Double { min(0.95, max(0, UserDefaults.standard.double(forKey: "JomSnapDemoFreeze"))) }
     /// "snap" holds the snapshot moment `snapAt` seconds after the snap; "scoreboard" holds the points screen.
     static var hold: String { UserDefaults.standard.string(forKey: "JomSnapDemoHold") ?? "" }
+    static var world: Bool { UserDefaults.standard.bool(forKey: "JomSnapDemoWorld") }
     static var crowd: Bool { UserDefaults.standard.bool(forKey: "JomSnapDemoCrowd") }
     static var snapAt: Double { max(0, UserDefaults.standard.double(forKey: "JomSnapDemoSnapAt")) }
     /// The dodge, game and intro scenes play the TV way: whole bodies, standing back from the camera.
@@ -1851,6 +1868,7 @@ extension GameEngine {
         s.tabletop = !ScreenshotDemo.fullBody
         s.mirrorView = true
         s.upperBodyOnly = !ScreenshotDemo.fullBody
+        s.gameWorld = ScreenshotDemo.world
         s.tabletopOrientation = ScreenshotDemo.portrait ? .portrait : .landscape
         settings = s
         DispatchQueue.main.async { OrientationLock.refresh() }

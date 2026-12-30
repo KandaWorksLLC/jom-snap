@@ -1,5 +1,21 @@
 import SwiftUI
 
+/// The players lifted out of their room (`PlayerCutout`), placed where they stand in a picture of `size`.
+struct CutoutImage: View {
+    let cutout: PlayerCutout
+    let size: CGSize
+
+    var body: some View {
+        let w = cutout.area.width * size.width, h = cutout.area.height * size.height
+        Image(decorative: cutout.image, scale: 1)
+            .resizable()
+            .frame(width: w, height: h)
+            .mask(Image(decorative: cutout.mask, scale: 1).resizable().interpolation(.high).frame(width: w, height: h))
+            .position(x: cutout.area.midX * size.width, y: cutout.area.midY * size.height)
+            .frame(width: size.width, height: size.height)
+    }
+}
+
 /// Draws shapes, skeletons and hit glows into a SwiftUI Canvas. Coordinates are normalized 0...1.
 enum SceneDrawer {
     static func pt(_ p: CGPoint, _ size: CGSize) -> CGPoint { CGPoint(x: p.x * size.width, y: p.y * size.height) }
