@@ -114,6 +114,10 @@ jobs:
           shot 07-staging-duo-landscape staging NO 9 1.42
           shot 08-players-landscape players NO 8
           shot 09-settings-landscape settings NO 8
+          # The snap gallery with sample snaps over three days, and with some of them selected.
+          shot 45-gallery-portrait gallery YES 12
+          shot 46-gallery-select-portrait galleryselect YES 8
+          shot 47-gallery-select-landscape galleryselect NO 8
           shot 10-results-landscape results NO 11
           shot 11-results-portrait results YES 11
           shot 15-crashlog-landscape crashlog NO 8

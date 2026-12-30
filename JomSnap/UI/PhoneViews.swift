@@ -98,6 +98,7 @@ struct PanelHost: View {
     @ObservedObject var engine: GameEngine
     let close: () -> Void
     @State private var stack: [PanelPage]
+    @StateObject private var picking = SnapPicking()
 
     init(engine: GameEngine, start: PanelPage, close: @escaping () -> Void) {
         self.engine = engine
@@ -106,11 +107,24 @@ struct PanelHost: View {
     }
 
     var body: some View {
-        let page = stack.last ?? .home
-        ThemeScreen(title: title(page), back: stack.count > 1 ? { stack.removeLast() } : nil, close: close) {
-            content(page)
+        ZStack {
+            // An open snap lies on top of the gallery, so going back finds the gallery where it was scrolled to.
+            screen((openSnap == nil ? stack.last : stack.dropLast().last) ?? .home).accessibilityHidden(openSnap != nil)
+            if let openSnap { screen(openSnap) }
         }
         .animation(Theme.bounce, value: stack)
+    }
+
+    private func screen(_ page: PanelPage) -> some View {
+        ThemeScreen(title: title(page), back: stack.count > 1 ? { stack.removeLast() } : nil, close: close,
+                    footer: page == .gallery ? AnyView(GalleryBar(picking: picking)) : nil) {
+            content(page)
+        }
+    }
+
+    private var openSnap: PanelPage? {
+        if case .snapshot? = stack.last { return stack.last }
+        return nil
     }
 
     private func push(_ p: PanelPage) { stack.append(p) }
@@ -137,8 +151,8 @@ struct PanelHost: View {
         case .newPlayer: CapturePanel(engine: engine, retakeID: nil, done: pop)
         case let .editPlayer(id): EditPlayerPanel(engine: engine, profileID: id, push: push, done: pop)
         case let .retake(id): CapturePanel(engine: engine, retakeID: id, done: pop)
-        case .gallery: GalleryPanel(engine: engine, push: push)
-        case let .snapshot(id): SnapshotPanel(engine: engine, snapshotID: id, done: pop)
+        case .gallery: GalleryPanel(picking: picking, push: push)
+        case let .snapshot(id): SnapshotPanel(snapID: id, done: pop)
         }
     }
 }
@@ -150,6 +164,8 @@ struct ThemeScreen<Content: View>: View {
     let title: String
     var back: (() -> Void)?
     var close: (() -> Void)?
+    /// Stays at the bottom while the page scrolls.
+    var footer: AnyView?
     @ViewBuilder let content: () -> Content
 
     /// Pages open at the top. The screenshot job's crash log shot opens Settings at the bottom instead.
@@ -194,6 +210,7 @@ struct ThemeScreen<Content: View>: View {
                         .frame(maxWidth: .infinity)
                 }
                 .defaultScrollAnchor(startAnchor)
+                if let footer { footer }
             }
         }
     }
@@ -329,12 +346,13 @@ struct ThemeButton: View {
 /// A destructive button that asks "Tap again" instead of popping up an iOS alert.
 struct ConfirmButton: View {
     let title: String
+    var armedTitle = "Tap again to confirm"
     var symbol = "trash.fill"
     let action: () -> Void
     @State private var armed = false
 
     var body: some View {
-        ThemeButton(title: armed ? "Tap again to confirm" : title, symbol: symbol,
+        ThemeButton(title: armed ? armedTitle : title, symbol: symbol,
                     color: armed ? Color(red: 0.9, green: 0.15, blue: 0.25) : Color.white,
                     textColor: armed ? .white : Color(red: 0.9, green: 0.15, blue: 0.25)) {
             if armed {
@@ -469,7 +487,7 @@ struct HomePanel: View {
         ThemeCard(title: "More", color: Theme.mint) {
             ThemeRow(label: "Players & priority", detail: "\(ProfileStore.shared.profiles.count) saved") { chevron }
                 .contentShape(Rectangle()).onTapGesture { push(.players) }
-            ThemeRow(label: "Snapshots", detail: "\(engine.snapshots.count) this match") { chevron }
+            ThemeRow(label: "Snapshots", detail: "\(SnapStore.shared.snaps.count) kept") { chevron }
                 .contentShape(Rectangle()).onTapGesture { push(.gallery) }
             ThemeRow(label: "Settings") { chevron }
                 .contentShape(Rectangle()).onTapGesture { push(.settings) }
@@ -992,49 +1010,291 @@ struct CapturePanel: View {
 
 // MARK: - Snapshots
 
+/// Which snaps are ticked in the gallery. Shared by the grid and the bar under it.
+final class SnapPicking: ObservableObject {
+    @Published var on = false {
+        didSet { if !on { ids = [] } }
+    }
+    @Published var ids: Set<UUID> = []
+
+    func toggle(_ id: UUID) {
+        if ids.contains(id) { ids.remove(id) } else { ids.insert(id) }
+    }
+
+    /// Ticks them all, or unticks them if they all were.
+    func toggleAll(_ all: [UUID]) {
+        if ids.isSuperset(of: all) { ids.subtract(all) } else { ids.formUnion(all) }
+    }
+}
+
+/// Every snap kept on the phone, newest first, by day.
 struct GalleryPanel: View {
-    @ObservedObject var engine: GameEngine
+    @ObservedObject var picking: SnapPicking
+    @ObservedObject private var store = SnapStore.shared
     let push: (PanelPage) -> Void
 
-    var body: some View {
-        if engine.snapshots.isEmpty {
-            ThemeNote(text: "No snapshots yet. Play a game and they show up here.")
-                .padding(.horizontal, 14)
-                .background(RoundedRectangle(cornerRadius: 20).fill(Color.white.opacity(0.9)))
+    init(picking: SnapPicking, push: @escaping (PanelPage) -> Void) {
+        self.picking = picking
+        self.push = push
+    }
+
+    private struct Day: Identifiable {
+        let id: Date
+        var snaps: [SavedSnap]
+        var title: String {
+            if Calendar.current.isDateInToday(id) { return "Today" }
+            if Calendar.current.isDateInYesterday(id) { return "Yesterday" }
+            return id.formatted(date: .abbreviated, time: .omitted)
         }
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: 14)], spacing: 14) {
-            ForEach(engine.snapshots.reversed()) { s in
-                SnapshotCard(snapshot: s, players: engine.players, settings: engine.settings)
-                    .clipShape(RoundedRectangle(cornerRadius: 18))
-                    .overlay(RoundedRectangle(cornerRadius: 18).stroke(Color.white, lineWidth: 4))
-                    .onTapGesture { push(.snapshot(s.id)) }
+    }
+
+    private var days: [Day] {
+        var out: [Day] = []
+        for snap in store.snaps {
+            let day = Calendar.current.startOfDay(for: snap.date)
+            if out.last?.id == day { out[out.count - 1].snaps.append(snap) } else { out.append(Day(id: day, snaps: [snap])) }
+        }
+        return out
+    }
+
+    var body: some View {
+        Group {
+            if store.snaps.isEmpty {
+                ThemeNote(text: store.loaded ? "No snapshots yet. Play a game and they show up here." : "Opening your snapshots...")
+                    .padding(.horizontal, 14)
+                    .background(RoundedRectangle(cornerRadius: 20).fill(Color.white.opacity(0.9)))
+            }
+            // One lazy grid, so only the pictures on the screen are read.
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 104), spacing: 10)], spacing: 10) {
+                ForEach(days) { day in
+                    Section {
+                        ForEach(day.snaps) { snap in tile(snap) }
+                    } header: {
+                        header(day)
+                    }
+                }
             }
         }
-        if !engine.snapshots.isEmpty {
-            ConfirmButton(title: "Delete all snapshots") { engine.deleteSnapshots(Set(engine.snapshots.map(\.id))) }
+        .onDisappear { picking.on = false }
+        #if DEBUG
+        .task {
+            guard ScreenshotDemo.scene == "galleryselect" else { return }
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            picking.on = true
+            picking.ids = Set(store.snaps.prefix(5).map(\.id))
+        }
+        #endif
+    }
+
+    private func header(_ day: Day) -> some View {
+        let ids = day.snaps.map(\.id)
+        return HStack {
+            Text(day.title).font(Theme.font(20, .black)).foregroundStyle(.white).outlined(Theme.navy, width: 1.5)
+            Spacer()
+            if picking.on {
+                SmallPill(title: picking.ids.isSuperset(of: ids) ? "None" : "All \(ids.count)") { picking.toggleAll(ids) }
+            }
+        }
+        .padding(.top, 8)
+    }
+
+    private func tile(_ snap: SavedSnap) -> some View {
+        let ticked = picking.ids.contains(snap.id)
+        return SnapThumb(snap: snap)
+            .clipShape(RoundedRectangle(cornerRadius: 14))
+            .overlay(RoundedRectangle(cornerRadius: 14).stroke(ticked ? Theme.coral : Color.white, lineWidth: ticked ? 6 : 3))
+            .overlay(alignment: .topTrailing) {
+                if picking.on {
+                    Image(systemName: ticked ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 26, weight: .black))
+                        .foregroundStyle(ticked ? Theme.coral : Color.white)
+                        .background(Circle().fill(ticked ? Color.white : Theme.navy.opacity(0.35)))
+                        .padding(6)
+                }
+            }
+            .contentShape(Rectangle())
+            .onTapGesture {
+                if picking.on {
+                    picking.toggle(snap.id)
+                    SoundFX.shared.tick()
+                } else {
+                    push(.snapshot(snap.id))
+                }
+            }
+            .accessibilityLabel(snap.title)
+            .accessibilityAddTraits(ticked ? [.isButton, .isSelected] : .isButton)
+    }
+}
+
+/// A small gallery picture, read when it scrolls into view.
+struct SnapThumb: View {
+    let snap: SavedSnap
+    @State private var image: UIImage?
+
+    var body: some View {
+        Color.white.opacity(0.35)
+            .aspectRatio(4 / 3, contentMode: .fit)
+            .overlay {
+                if let image { Image(uiImage: image).resizable().scaledToFill() }
+            }
+            .clipped()
+            .task(id: snap.id) { image = await SnapStore.shared.small(snap) }
+    }
+}
+
+/// A small tappable pill for the gallery's select controls.
+struct SmallPill: View {
+    let title: String
+    var color: Color = .white
+    var textColor: Color = Theme.navy
+    let action: () -> Void
+
+    var body: some View {
+        Button {
+            SoundFX.shared.tick()
+            action()
+        } label: {
+            Text(title)
+                .font(Theme.font(16, .black)).foregroundStyle(textColor)
+                .lineLimit(1)
+                .padding(.horizontal, 16).padding(.vertical, 9)
+                .background(Capsule().fill(color))
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// The bar under the gallery: how many snaps there are and Select; while selecting, what to do with them.
+struct GalleryBar: View {
+    @ObservedObject var picking: SnapPicking
+    @ObservedObject private var store = SnapStore.shared
+    @State private var busy = false
+    @State private var status: String?
+
+    init(picking: SnapPicking) { self.picking = picking }
+
+    var body: some View {
+        if !store.snaps.isEmpty {
+            VStack(spacing: 10) {
+                if let status {
+                    Text(status).font(Theme.font(15, .heavy)).foregroundStyle(Theme.navy)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 14).padding(.vertical, 8)
+                        .background(Capsule().fill(Theme.sun))
+                }
+                HStack(spacing: 10) {
+                    Text(summary).font(Theme.font(16, .heavy)).foregroundStyle(.white)
+                        .lineLimit(1).minimumScaleFactor(0.7)
+                    Spacer(minLength: 4)
+                    if picking.on {
+                        SmallPill(title: picking.ids.count == store.snaps.count ? "Select none" : "Select all") {
+                            picking.toggleAll(store.snaps.map(\.id))
+                        }
+                        .disabled(busy)
+                        SmallPill(title: "Done", color: Theme.coral, textColor: .white) { picking.on = false }
+                            .disabled(busy)
+                    } else {
+                        SmallPill(title: "Select", color: Theme.coral, textColor: .white) {
+                            status = nil
+                            picking.on = true
+                        }
+                    }
+                }
+                if picking.on {
+                    let n = picking.ids.count
+                    HStack(spacing: 12) {
+                        ThemeButton(title: "Save \(n) to Photos", symbol: "square.and.arrow.down.fill", color: Theme.mint, textColor: Theme.navy) { save() }
+                        // A new selection has to be confirmed afresh.
+                        ConfirmButton(title: "Delete \(n)", armedTitle: "Tap to delete \(n)") { delete() }.id(picking.ids)
+                    }
+                    .disabled(n == 0 || busy)
+                    .opacity(n == 0 || busy ? 0.5 : 1)
+                }
+            }
+            .padding(.horizontal, 18).padding(.vertical, 12)
+            .frame(maxWidth: 720)
+            .frame(maxWidth: .infinity)
+            .background(Theme.navy.ignoresSafeArea(edges: .bottom))
+        }
+    }
+
+    private var summary: String {
+        if picking.on { return "\(picking.ids.count) selected" }
+        let size = ByteCountFormatter.string(fromByteCount: Int64(store.totalBytes), countStyle: .file)
+        return "\(Self.snaps(store.snaps.count)) · \(size)"
+    }
+
+    private static func snaps(_ n: Int) -> String { n == 1 ? "1 snap" : "\(n) snaps" }
+
+    private func save() {
+        let ids = picking.ids
+        busy = true
+        status = "Saving \(Self.snaps(ids.count)) to Photos..."
+        store.saveToPhotos(ids, progress: { status = "Saved \($0) of \(ids.count)..." }) { result in
+            busy = false
+            switch result {
+            case .noAccess:
+                status = "Allow Photos for Jom Snap! in iPhone Settings, then try again."
+            case let .finished(saved, failed):
+                // The saved ones stay ticked, ready to delete from the game; failed ones only, to try again.
+                if failed.isEmpty {
+                    status = "Saved \(Self.snaps(saved.count)) to Photos."
+                } else {
+                    picking.ids = failed
+                    status = "Saved \(saved.count). \(Self.snaps(failed.count)) didn't save and stay selected."
+                }
+            }
+        }
+    }
+
+    private func delete() {
+        let n = picking.ids.count
+        busy = true
+        store.delete(picking.ids) { left in
+            busy = false
+            picking.on = false
+            status = left == 0 ? "Deleted \(Self.snaps(n))." : "\(Self.snaps(left)) couldn't be deleted."
         }
     }
 }
 
+/// One snap, full size.
 struct SnapshotPanel: View {
-    @ObservedObject var engine: GameEngine
-    let snapshotID: UUID
+    @ObservedObject private var store = SnapStore.shared
+    let snapID: UUID
     let done: () -> Void
     @State private var status: String?
-    @State private var rendered: UIImage?
+    @State private var picture: UIImage?
+
+    init(snapID: UUID, done: @escaping () -> Void) {
+        self.snapID = snapID
+        self.done = done
+    }
 
     var body: some View {
-        if let snapshot = engine.snapshots.first(where: { $0.id == snapshotID }) {
-            SnapshotCard(snapshot: snapshot, players: engine.players, settings: engine.settings)
-                .clipShape(RoundedRectangle(cornerRadius: 18))
-                .overlay(RoundedRectangle(cornerRadius: 18).stroke(Color.white, lineWidth: 4))
-                .onAppear { rendered = engine.renderImage(snapshot) }
-            Text(snapshot.title).font(Theme.font(20, .black)).foregroundStyle(.white).outlined(Theme.navy, width: 1.5)
-            ThemeButton(title: "Save to Photos", symbol: "square.and.arrow.down.fill", color: Theme.mint, textColor: Theme.navy) {
-                engine.save(snapshot) { ok in status = ok ? "Saved to Photos." : "Couldn't save. Check Photos access in iPhone Settings." }
+        if let snap = store.snaps.first(where: { $0.id == snapID }) {
+            Group {
+                if let picture {
+                    Image(uiImage: picture).resizable().scaledToFit()
+                } else {
+                    Color.white.opacity(0.35).aspectRatio(16 / 9, contentMode: .fit)
+                }
             }
-            if let img = rendered {
-                let image = Image(uiImage: img)
+            .clipShape(RoundedRectangle(cornerRadius: 18))
+            .overlay(RoundedRectangle(cornerRadius: 18).stroke(Color.white, lineWidth: 4))
+            .task { picture = await store.picture(snap) }
+            Text(snap.title).font(Theme.font(20, .black)).foregroundStyle(.white).outlined(Theme.navy, width: 1.5)
+            ThemeButton(title: "Save to Photos", symbol: "square.and.arrow.down.fill", color: Theme.mint, textColor: Theme.navy) {
+                store.saveToPhotos([snap.id]) { result in
+                    switch result {
+                    case .noAccess: status = "Allow Photos for Jom Snap! in iPhone Settings, then try again."
+                    case let .finished(_, failed): status = failed.isEmpty ? "Saved to Photos." : "That didn't save. Try again."
+                    }
+                }
+            }
+            if let picture {
+                let image = Image(uiImage: picture)
                 ShareLink(item: image, preview: SharePreview("Jom Snap!", image: image)) {
                     Label("Share", systemImage: "square.and.arrow.up.fill")
                         .font(Theme.font(20, .black)).foregroundStyle(.white)
@@ -1043,8 +1303,9 @@ struct SnapshotPanel: View {
                 }
             }
             ConfirmButton(title: "Delete") {
-                engine.deleteSnapshots([snapshot.id])
-                done()
+                store.delete([snap.id]) { left in
+                    if left == 0 { done() } else { status = "That couldn't be deleted. Try again." }
+                }
             }
             if let status {
                 Text(status).font(Theme.font(15, .heavy)).foregroundStyle(Theme.navy)
