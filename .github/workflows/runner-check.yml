@@ -1,0 +1,19 @@
+name: Runner check
+# Temporary (2026-12-30): shows which of GitHub's machines pick jobs up while the screenshot job is stuck. Runs only
+# when this file changes. Safe to delete.
+on:
+  push:
+    branches: ['claude/project-thread-vz9fzj']
+    paths: ['.github/workflows/runner-check.yml']
+permissions:
+  contents: read
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 2
+    steps:
+      - run: uname -a
