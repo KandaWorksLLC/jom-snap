@@ -1,0 +1,4 @@
+const {chromium}=require('playwright'),fs=require('fs'),http=require('http'),path=require('path');const T={'.html':'text/html','.png':'image/png','.jpg':'image/jpeg','.woff2':'font/woff2'};
+http.createServer((q,r)=>{fs.readFile(path.join('/tmp/nx/www',decodeURIComponent(q.url)),(e,b)=>{if(e){console.log('404',q.url);r.writeHead(404);return r.end();}r.writeHead(200,{'Content-Type':T[path.extname(q.url)]||''});r.end(b);});}).listen(9950);
+(async()=>{const b=await chromium.launch();const L=JSON.parse(fs.readFileSync('/tmp/nx/screens.json'));const w=process.argv.slice(2);
+await Promise.all(Object.entries(L).filter(([k])=>!w.length||w.includes(k)).map(async([k,[t,W,H]])=>{const p=await b.newPage({viewport:{width:W,height:H},deviceScaleFactor:W<500?2:1});await p.goto(`http://127.0.0.1:9950/p/${k}.html`);await p.evaluate(()=>document.fonts.ready);await p.screenshot({path:`/tmp/nx/shots/${k}.png`});}));await b.close();process.exit(0);})();

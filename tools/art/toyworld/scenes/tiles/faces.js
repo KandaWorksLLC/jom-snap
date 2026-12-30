@@ -1,0 +1,1 @@
+const cyc=(c,c2)=>{sweep(s,c);s.disc(1.75,.16,c2,0,0,0,{rad:.06});};const END=(o={})=>({cam:{fov:26,pos:[0,1.75,6.4],at:[0,.83,0]},light:{range:6,center:[0,.6,0],dir:[-4,7,7],amb:.95},...o}); cyc('#FF9FC2','#FFFFFF');await s.photo('./out/_f1.png',.9,.9,-.62,.92,0,{rot:8,rz:6});await s.photo('./out/_f2.png',.9,.9,.62,.85,.15,{rot:-8,rz:-7});return END();

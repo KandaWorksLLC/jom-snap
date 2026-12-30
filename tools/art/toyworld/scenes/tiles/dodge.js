@@ -1,0 +1,1 @@
+const cyc=(c,c2)=>{sweep(s,c);s.disc(1.75,.16,c2,0,0,0,{rad:.06});};const END=(o={})=>({cam:{fov:26,pos:[0,1.75,6.4],at:[0,.83,0]},light:{range:6,center:[0,.6,0],dir:[-4,7,7],amb:.95},...o}); cyc('#6CCB3F','#FFF3D2');await pet(s,'pig',{x:-.72,y:.42,z:.2,h:.68,rot:10});bumper(s,-.72,.76,.2,.56,.08);await star(s,.82,1.15,.2,.72,'#1E9BFF');await star(s,.55,.42,.9,.3);return END();
