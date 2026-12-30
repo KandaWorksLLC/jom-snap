@@ -50,6 +50,8 @@ final class GameEngine: ObservableObject {
     /// When the last snapshot was taken (CACurrentMediaTime), for the SNAP! shutter and word.
     @Published private(set) var snapAt: Double = -100
     @Published private(set) var scoreboardOrder: [Int] = []
+    /// Each player's best round of this match, for the prints on the winners' podium.
+    private(set) var bestSnaps: [Int: Snapshot] = [:]
     @Published private(set) var toast: String?
     @Published private(set) var round = 0
     @Published private(set) var totalRounds = 6
@@ -183,6 +185,7 @@ final class GameEngine: ObservableObject {
         isPaused = false
         items = []
         snapshot = nil
+        bestSnaps = [:]
         tracker.reset()
         players = []
         refindLooks = [:]
@@ -1162,6 +1165,7 @@ final class GameEngine: ObservableObject {
     @Published private(set) var menuHoverProgress: Double = 0
     @Published private(set) var menuOwner: Int?
     /// The hand pointer wears the main player's own color.
+    var pointerSlot: Int { players.first { $0.id == menuOwner }?.slot ?? 0 }
     var pointerColor: Color { players.first { $0.id == menuOwner }?.color ?? .white }
     /// Game picker, or a game's stage picker (every game has 10 stages, see Stages.swift).
     @Published private(set) var showingStages = false
@@ -1308,7 +1312,7 @@ final class GameEngine: ObservableObject {
         }
         ownerActiveAt = now
         if menuOwner != host.id { menuOwner = host.id }
-        let target = screenPoint(hand)
+        let target = reachPoint(hand, pose)
         let prev = smoothCursor ?? target
         let c = CGPoint(x: prev.x + (target.x - prev.x) * 0.35, y: prev.y + (target.y - prev.y) * 0.35)
         smoothCursor = c
@@ -1383,6 +1387,21 @@ final class GameEngine: ObservableObject {
         }
     }
 
+    /// Where a hand points on the screen: the space a person can comfortably reach, from a little above the head down
+    /// to the belly, stands for the whole screen. So the big buttons along the bottom are easy to reach from anywhere
+    /// in the room, for small children too, and nobody has to bend down or walk.
+    private func reachPoint(_ hand: CGPoint, _ pose: Pose) -> CGPoint {
+        guard let s = pose.shoulderMid else { return screenPoint(hand) }
+        let h = max(0.12, pose.height), a = max(0.2, frameAspect)
+        // The space sits a little to the side of the arm that points, so reaching across the body is never needed.
+        func far(_ j: Joint) -> CGFloat { pose[j].map { hypot($0.x - hand.x, $0.y - hand.y) } ?? 9 }
+        let shoulder = pose[far(.leftWrist) < far(.rightWrist) ? .leftShoulder : .rightShoulder]
+        let side: CGFloat = (shoulder?.x ?? s.x) < s.x ? -1 : 1
+        let x = 0.5 + ((hand.x - s.x) * a / h - side * 0.1) / 0.6
+        let y = (hand.y - (s.y - 0.3 * h)) / (0.5 * h)
+        return CGPoint(x: min(0.98, max(0.02, x)), y: min(0.97, max(0.03, y)))
+    }
+
     /// A camera position (0...1) as a position on the screen players are watching (0...1).
     /// The camera picture fills the screen and its edges may be cropped, so this undoes that crop.
     func screenPoint(_ p: CGPoint) -> CGPoint {
@@ -1431,7 +1450,7 @@ final class GameEngine: ObservableObject {
 
     func startParty() {
         let n = activePlayers.count
-        let pool = ModeKind.allCases.filter { $0.minPlayers <= max(1, n) }
+        let pool = ModeKind.allCases.filter { $0 != .rhythmDodge && $0.minPlayers <= max(1, n) }
         partyQueue = Array(pool.shuffled().prefix(3))
         partyIndex = 0
         partyRoundsEach = max(2, settings.roundsPerMatch / 3)
@@ -1446,6 +1465,7 @@ final class GameEngine: ObservableObject {
             return
         }
         isParty = party
+        bestSnaps = [:]
         if !party { lastWasParty = false }
         if let kind { lastKind = kind }
         // Party games play each game's first stage without stars; a game started any other way without a
@@ -1498,7 +1518,7 @@ final class GameEngine: ObservableObject {
         for (id, o) in outlines {
             if let c = poses[id]?.center { lines[id] = BodyOutline(loops: o.shifted(to: c), center: c) }
         }
-        snapshot = Snapshot(image: image, items: items, poses: poses, results: [:], title: "", outlines: lines, cutout: cutout)
+        snapshot = Snapshot(image: image, items: items, poses: poses, results: [:], title: "", outlines: lines, cutout: cutout, world: worldArt)
         let bystanders = tracker.unassigned
         let world = settings.gameWorld
         let needsOutlines = mode.needsOutlines
@@ -1585,9 +1605,10 @@ final class GameEngine: ObservableObject {
             results[id] = r
         }
         items = mode.items(phase: .frozen, progress: 1)
-        let snap = Snapshot(image: image, items: items, poses: poses, results: results, title: "\(modeTitle) · Round \(round + 1)", outlines: lines, cutout: cutout)
+        let snap = Snapshot(image: image, items: items, poses: poses, results: results, title: "\(modeTitle) · Round \(round + 1)", outlines: lines, cutout: cutout, world: worldArt)
         snapshot = snap
         keep(snap)
+        for (id, r) in results where poses[id] != nil && r.total > (bestSnaps[id]?.results[id]?.total ?? Int.min) { bestSnaps[id] = snap }
         enter(.reveal)
         banner = ""
         if anyHit {
@@ -1608,6 +1629,9 @@ final class GameEngine: ObservableObject {
         guard elapsed >= from else { return nil }
         return min(1, (elapsed - from) / max(0.3, phaseDuration - from))
     }
+
+    /// The game world this round is played in.
+    var worldArt: String { WorldArt.world(stage.kind == mode.kind ? stage : GameStage(kind: mode.kind, index: 0), portrait: frameAspect < 1) }
 
     /// How many "o"s "Joooom" grows (each one plays a note).
     static let jomSteps = 12
@@ -1928,11 +1952,11 @@ extension GameEngine {
         endMatch()
     }
 
-    /// Sample players, using the crew art as their photos.
+    /// Sample players, with animals for photos.
     private func seedDemoProfiles() {
         let store = ProfileStore.shared
         guard store.profiles.isEmpty else { return }
-        for (name, art) in [("Mei", "CrewFox"), ("Arjun", "CrewGreen"), ("Sofia", "CrewPurple"), ("Ben", "CrewPanda"), ("Aiko", "CrewChick"), ("Leo", "CrewPink")] {
+        for (name, art) in [("Mei", "PalTiger"), ("Arjun", "PalOrangutan"), ("Sofia", "PalMousedeer"), ("Ben", "PalSunBear"), ("Aiko", "PalHornbill"), ("Leo", "PalTapir")] {
             if let img = UIImage(named: art)?.cgImage { _ = store.add(name: name, photo: img, signatures: []) }
         }
     }

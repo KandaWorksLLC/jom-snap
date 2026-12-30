@@ -5,19 +5,19 @@ import SwiftUI
 
 // MARK: - Super Save
 
-/// What gets shot at the keepers in each world: Kenney models (CC0) rendered to PNG.
+/// What gets shot at the keepers in each world: our own 3D models rendered to PNG.
 enum SaveBall: Int, CaseIterable {
-    case golf, coconut, snowflake, fruit, meteor
+    case takraw, coconut, ice, fruit, moon
 
-    static func world(_ w: Int) -> SaveBall { SaveBall(rawValue: max(0, min(4, w))) ?? .golf }
+    static func world(_ w: Int) -> SaveBall { SaveBall(rawValue: max(0, min(4, w))) ?? .takraw }
 
     var sprites: [String] {
         switch self {
-        case .golf: return ["BallRed", "BallBlue", "BallGreen"]
-        case .coconut: return ["FoodCoconut"]
-        case .snowflake: return ["Snowflake"]
-        case .fruit: return ["FoodApple", "FoodOrange", "FoodLemon"]
-        case .meteor: return ["SpaceMeteor"]
+        case .takraw: return ["Takraw", "TakrawRed", "TakrawBlue"]
+        case .coconut: return ["Coconut"]
+        case .ice: return ["IceBall"]
+        case .fruit: return ["Orange", "Mango", "Mangosteen"]
+        case .moon: return ["Moon", "Soccer"]
         }
     }
 
@@ -104,7 +104,7 @@ final class SuperSaveMode: GameMode {
                     let curvy = !kinds[idx] && Double.random(in: 0..<1) < curveChance
                     let fake = curvy ? CGPoint(x: clamp(target.x + (target.x < chest.x ? 1 : -1) * h * 0.3 / aspect, 0.04, 0.96), y: target.y) : target
                     let from = CGPoint(x: 0.5 + (target.x - 0.5) * 0.25, y: max(0.02, top - 0.04))
-                    let sprite = kinds[idx] ? "ItemBomb" : (look.sprites.randomElement() ?? look.sprite)
+                    let sprite = kinds[idx] ? "Bomb" : (look.sprites.randomElement() ?? look.sprite)
                     shots.append(Shot(keeper: p.id, target: target, fake: fake, from: from, launch: t, arrive: t + flight,
                                       bomb: kinds[idx], sprite: sprite))
                     last = max(last, t + flight)
@@ -213,10 +213,10 @@ final class SuperSaveMode: GameMode {
             let touched = mine.filter { $0.bomb && $0.result == false }
             // +2 a save (5 balls a round), -2 for touching a bomb.
             r.delta = Judge.capped(saves.count * 2 - touched.count * 2)
-            let ball = mine.first { !$0.bomb }?.sprite ?? "BallRed"
+            let ball = mine.first { !$0.bomb }?.sprite ?? "Takraw"
             r.lines = [ScoreLine(saves.isEmpty ? "No saves" : Judge.count(saves.count, "1 save", "saves"), saves.count * 2, art: ball)]
             if !missed.isEmpty { r.lines.append(ScoreLine(Judge.count(missed.count, "1 ball got past you", "balls got past you"), 0, symbol: "xmark.circle.fill")) }
-            if !touched.isEmpty { r.lines.append(ScoreLine(Judge.count(touched.count, "You touched a bomb", "bombs touched"), -touched.count * 2, art: "ItemBomb")) }
+            if !touched.isEmpty { r.lines.append(ScoreLine(Judge.count(touched.count, "You touched a bomb", "bombs touched"), -touched.count * 2, art: "Bomb")) }
             r.clean = missed.isEmpty && touched.isEmpty
             r.goodPoints = saves.compactMap(\.at)
             r.hitPoints = touched.compactMap(\.at) + missed.map(\.target)
@@ -237,23 +237,23 @@ final class SuperSaveMode: GameMode {
 
 // MARK: - Pop-Up Pals
 
-/// The pals that pop up in each world: Kenney models (CC0) rendered to PNG.
+/// The pals that pop up in each world: our own 3D models rendered to PNG.
 struct PalLook {
     let sprite: String
 
     static func world(_ w: Int) -> [PalLook] {
         let names: [[String]] = [
-            ["PetBunny", "PetChick", "PetBee", "PetCaterpillar"],
-            ["PetCow", "PetPig", "PetHog", "PetDog"],
-            ["PetMonkey", "PetTiger", "PetParrot", "PetGiraffe"],
-            ["PetCrab", "PetFish", "PetPenguin", "PetPolar"],
-            ["SpaceUfoA", "SpaceAstro", "SpaceUfoB", "SpaceUfoC"],
+            ["PalMousedeer", "PalTiger", "PalTapir"],
+            ["PalSunBear", "PalOrangutan", "PalMousedeer"],
+            ["PalOrangutan", "PalHornbill", "PalTiger"],
+            ["PalTapir", "PalHornbill", "PalSunBear"],
+            ["PalTiger", "PalTapir", "PalHornbill", "PalOrangutan", "PalMousedeer", "PalSunBear"],
         ]
         return names[max(0, min(4, w))].map { PalLook(sprite: $0) }
     }
 
-    static let gold = "ItemCoin"
-    static let spiky = "ItemSpikes"
+    static let gold = "Coin"
+    static let spiky = "Durian"
 }
 
 /// Pals pop up around the players, a few at a time: bop them with a hand before they duck back down. A gold coin
@@ -320,7 +320,7 @@ final class PopUpPalsMode: GameMode {
                     }
                     placed.append(c)
                     let kind = kinds[k]
-                    let sprite = kind == .gold ? PalLook.gold : (kind == .spiky ? PalLook.spiky : (looks.randomElement()?.sprite ?? "PetBunny"))
+                    let sprite = kind == .gold ? PalLook.gold : (kind == .spiky ? PalLook.spiky : (looks.randomElement()?.sprite ?? "PalTiger"))
                     pops.append(Pop(center: c, up: t, down: t + upTime, kind: kind, sprite: sprite))
                     end = max(end, t + upTime)
                     k += 1

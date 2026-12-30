@@ -1,7 +1,6 @@
 import SwiftUI
 
-// Party-game presentation: the Snappy mascot, "Joooom... SNAP!", the paged game board menu, and the
-// picture-based how-to-play screen before each game.
+// The game's own screens: title, "Who's playing?", the game and stage picker, and "Joooom... SNAP!".
 
 private struct PortraitLayoutKey: EnvironmentKey {
     static let defaultValue = false
@@ -9,6 +8,10 @@ private struct PortraitLayoutKey: EnvironmentKey {
 
 private struct VisibleWorldKey: EnvironmentKey {
     static let defaultValue = CGRect(x: 0, y: 0, width: 1, height: 1)
+}
+
+private struct InWorldKey: EnvironmentKey {
+    static let defaultValue = false
 }
 
 private struct TopCutoutKey: EnvironmentKey {
@@ -20,6 +23,12 @@ extension EnvironmentValues {
     var portraitLayout: Bool {
         get { self[PortraitLayoutKey.self] }
         set { self[PortraitLayoutKey.self] = newValue }
+    }
+
+    /// The players stand in the game world, which brings its own ground (Tug of War's mud).
+    var inGameWorld: Bool {
+        get { self[InWorldKey.self] }
+        set { self[InWorldKey.self] = newValue }
     }
 
     /// How far the phone's Dynamic Island or notch reaches down from the top edge, in points (0 on the TV).
@@ -36,236 +45,91 @@ extension EnvironmentValues {
     }
 }
 
-/// "Jom Snap!" with a pill saying where you are, at the top left of the staging and results screens.
-/// Upright, the pill drops under the title, below the Dynamic Island or notch, so it can't be hidden.
-struct ScreenHeader: View {
-    let text: String
-    let scale: CGFloat
-    @Environment(\.portraitLayout) private var portrait
-    @Environment(\.topCutout) private var cutout
-
-    var body: some View {
-        if portrait {
-            ZStack(alignment: .topLeading) {
-                title.padding(.top, 16 * scale)
-                // The safe area reaches a little past the cutout itself, so 6 points less still clears it.
-                PillBanner(text: text, size: 22 * scale)
-                    .padding(.top, max(72 * scale, cutout - 6))
-            }
-        } else {
-            HStack(spacing: 12 * scale) {
-                title
-                PillBanner(text: text, size: 22 * scale)
-            }
-            .padding(.top, 16 * scale)
-        }
-    }
-
-    private var title: some View {
-        Text("Jom Snap!")
-            .font(Theme.font(44 * scale, .black)).foregroundStyle(Theme.sun)
-            .outlined(Theme.navy, width: 2.5 * scale)
-    }
-}
-
-// MARK: - Snappy, the camera mascot
-
-/// Jom Snap!'s host: a little camera with a lens eye, legs and a flash bulb. Drawn in code, no assets.
-struct Snappy: View {
-    var size: CGFloat
-    var mood: Mood = .happy
-    var time: Double = 0
-
-    enum Mood { case happy, excited, wow }
-
-    var body: some View {
-        let s = size
-        ZStack {
-            // Legs.
-            HStack(spacing: s * 0.22) {
-                Capsule().fill(Theme.navy).frame(width: s * 0.09, height: s * 0.22)
-                Capsule().fill(Theme.navy).frame(width: s * 0.09, height: s * 0.22)
-            }
-            .offset(y: s * 0.38)
-            // Body.
-            RoundedRectangle(cornerRadius: s * 0.18)
-                .fill(LinearGradient(colors: [Theme.coral, Color(red: 0.95, green: 0.25, blue: 0.4)], startPoint: .top, endPoint: .bottom))
-                .frame(width: s * 0.86, height: s * 0.62)
-                .overlay(RoundedRectangle(cornerRadius: s * 0.18).stroke(Color.white, lineWidth: s * 0.04))
-                .offset(y: s * 0.05)
-            // Flash bulb and shutter button.
-            RoundedRectangle(cornerRadius: s * 0.05).fill(Theme.sun)
-                .frame(width: s * 0.2, height: s * 0.12)
-                .overlay(RoundedRectangle(cornerRadius: s * 0.05).stroke(Color.white, lineWidth: s * 0.025))
-                .offset(x: -s * 0.24, y: -s * 0.3)
-            Capsule().fill(Color.white).frame(width: s * 0.14, height: s * 0.07).offset(x: s * 0.26, y: -s * 0.28)
-            // Lens eye.
-            Circle().fill(Color.white).frame(width: s * 0.44)
-                .offset(y: s * 0.05)
-            Circle().fill(Theme.navy).frame(width: s * 0.34)
-                .overlay(Circle().fill(Color(red: 0.35, green: 0.6, blue: 1)).frame(width: s * 0.18))
-                .overlay(Circle().fill(Color.white).frame(width: s * 0.08).offset(x: -s * 0.06, y: -s * 0.06))
-                .scaleEffect(mood == .wow ? 1.12 : 1)
-                .offset(y: s * 0.05)
-            // Cheeks and mouth.
-            HStack(spacing: s * 0.5) {
-                Circle().fill(Color.pink.opacity(0.6)).frame(width: s * 0.09)
-                Circle().fill(Color.pink.opacity(0.6)).frame(width: s * 0.09)
-            }
-            .offset(y: s * 0.2)
-            mouth.offset(y: s * 0.3)
-        }
-        .frame(width: s, height: s)
-        .offset(y: CGFloat(sin(time * 3)) * s * 0.03)
-        .rotationEffect(.degrees(sin(time * 2) * 3))
-    }
-
-    @ViewBuilder private var mouth: some View {
-        switch mood {
-        case .happy:
-            Capsule().fill(Theme.navy).frame(width: size * 0.16, height: size * 0.04)
-        case .excited:
-            UnevenRoundedRectangle(bottomLeadingRadius: size * 0.08, bottomTrailingRadius: size * 0.08)
-                .fill(Theme.navy).frame(width: size * 0.18, height: size * 0.08)
-        case .wow:
-            Ellipse().fill(Theme.navy).frame(width: size * 0.09, height: size * 0.11)
-        }
-    }
-}
-
 // MARK: - Joooom... SNAP!
 
-/// "Joooom... SNAP!" along the bottom of the screen (Kelvin, 2026-12-11), in place of the 3-2-1 countdown and the
-/// big GO! in the middle, which hid the game. Through the live part of a round the word stretches, an "o" at a
-/// time with a rising note each (GameEngine.jomStretch), so its length shows how close the snap is. At the
-/// snapshot "SNAP!" slams in after it, while the shutter closes and opens on the photo (ShutterFlash).
-/// Boss Battle says "Ohhhhh SNAP!" instead, in crackling electric letters, and its snap is a lightning strike.
+/// "Joooom... SNAP!" along the bottom of the screen (Kelvin, 2026-12-11), in place of a 3-2-1 countdown that hid the
+/// game. Its "o"s are camera lenses that open one after another, with a rising note each (GameEngine.jomStretch), so
+/// the row shows how close the snap is. At the snapshot the bar turns into "SNAP!" while the shutter closes and
+/// opens on the photo (ShutterFlash). Boss Battle says "Ohhhhh SNAP!" instead, in storm colors, and its snap is a
+/// lightning strike.
 struct JomSnapLayer: View {
     @ObservedObject var engine: GameEngine
     let scale: CGFloat
     let size: CGSize
     @Environment(\.portraitLayout) private var portrait
 
+    static let electric = Color(red: 0.35, green: 0.85, blue: 1)
+    /// How many lenses, or "h"s, the word has. Each one takes two of the engine's notes.
+    private static let count = 6
+
     private var sinceSnap: Double { engine.clock - engine.snapAt }
     /// The SNAP! part stays up a moment into the reveal.
     private var snapping: Bool { sinceSnap >= 0 && sinceSnap < 1.6 && (engine.phase == .snapshot || engine.phase == .reveal) }
-    /// Letter size: the whole "Jooo...om SNAP!" fits across the screen (about 11 letters wide).
-    private var letter: CGFloat { min((portrait ? 64 : 78) * scale, size.width * 0.9 / 11.6) }
-    private static let oColors: [Color] = [Theme.sun, Color(red: 1, green: 0.6, blue: 0.15), Theme.coral,
-                                           Color(red: 1, green: 0.35, blue: 0.7), Color(red: 0.6, green: 0.4, blue: 1),
-                                           Color(red: 0.25, green: 0.72, blue: 1)]
-    /// Boss Battle's letters: lightning yellow, white and electric blues.
-    private static let boltColors: [Color] = [Theme.sun, Color(red: 0.55, green: 0.95, blue: 1), .white,
-                                              Color(red: 0.7, green: 0.62, blue: 1)]
-    static let electric = Color(red: 0.35, green: 0.85, blue: 1)
     private var thunder: Bool { engine.mode.kind.thunderSnap }
+    /// Letter size. The whole bar fits across the screen with room to spare.
+    private var letter: CGFloat { min(68 * scale, size.width / 9.5) }
 
     var body: some View {
-        ZStack(alignment: .bottomLeading) {
+        ZStack {
             if let stretch = engine.jomStretch {
-                word(stretch: stretch, snap: nil)
+                word(stretch)
             } else if snapping {
-                word(stretch: 1, snap: sinceSnap)
+                snapWord(sinceSnap)
             }
         }
-        .frame(width: size.width, height: size.height, alignment: .bottomLeading)
+        .padding(.bottom, 26 * scale)
+        .frame(width: size.width, height: size.height, alignment: .bottom)
         .allowsHitTesting(false)
     }
 
-    private func word(stretch: Double, snap: Double?) -> some View {
-        let steps = GameEngine.jomSteps
-        let step = min(steps, Int(stretch * Double(steps)))
-        // How far the newest "o" has popped in (it grows to full size, never past it, so it stays sharp).
-        let pop = snap == nil ? min(1, 0.55 + (stretch * Double(steps) - Double(step)) * 3) : 1
+    private func word(_ stretch: Double) -> some View {
+        let at = stretch * Double(Self.count)
         let f = letter
-        let t = engine.clock
-        let fade = snap.map { $0 > 1.2 ? max(0, 1 - ($0 - 1.2) / 0.4) : 1 } ?? 1
-        return HStack(alignment: .lastTextBaseline, spacing: 0) {
-            glyph(thunder ? "O" : "J", color: .white, size: f)
-            ForEach(0...step, id: \.self) { i in
-                letter(i, newest: i == step ? pop : 1, size: f, time: t)
-            }
-            if !thunder { glyph("m", color: .white, size: f).padding(.leading, -f * 0.06) }
-            if let snap {
+        return HStack(spacing: f * 0.04) {
+            Text(thunder ? "O" : "J")
+            ForEach(0..<Self.count, id: \.self) { i in
+                // The newest one swells for a moment as it opens.
+                let on = at > Double(i) + 0.05
+                let swell = on ? max(0, 1 - (at - Double(i)) * 2.2) : 0
                 Group {
-                    if thunder { boltWord(snap, size: f) } else { snapWord(snap, size: f) }
+                    if thunder {
+                        Text("h").foregroundStyle(on ? Theme.sun : Color.white.opacity(0.35))
+                    } else {
+                        LensDot(size: f * 0.88, on: on)
+                    }
                 }
-                .padding(.leading, f * 0.35)
+                .scaleEffect(1 + 0.16 * CGFloat(swell))
             }
+            if !thunder { Text("m") }
         }
-        .padding(.leading, 30 * scale)
-        .padding(.bottom, 12 * scale)
-        .opacity(fade)
+        .font(Theme.font(f, .black))
+        .foregroundStyle(.white)
+        .fixedSize()
+        .padding(.horizontal, f * 0.46)
+        .frame(height: f * 1.2)
+        .panel(thunder ? Theme.ink : Theme.red, lip: thunder ? Color.black.opacity(0.35) : Theme.redLip, radius: f * 0.6, depth: f * 0.12)
     }
 
-    /// One "o" of "Joooom" riding a little wave, or one "h" of "Ohhhhh" crackling with electricity.
-    @ViewBuilder private func letter(_ i: Int, newest pop: Double, size f: CGFloat, time t: Double) -> some View {
-        if thunder {
-            // Each h jitters on its own and glows electric blue.
-            let jx = CGFloat(sin(t * 53 + Double(i) * 7.1)) * f * 0.03
-            let jy = CGFloat(cos(t * 47 + Double(i) * 3.3)) * f * 0.04
-            glyph("h", color: Self.boltColors[i % Self.boltColors.count], size: f)
-                .shadow(color: Self.electric.opacity(0.9), radius: f * 0.12)
-                .scaleEffect(pop, anchor: .bottom)
-                .offset(x: jx, y: jy)
-                .padding(.leading, -f * 0.06)
-        } else {
-            glyph("o", color: Self.oColors[i % Self.oColors.count], size: f)
-                .scaleEffect(pop, anchor: .bottom)
-                // A little wave runs along the o's.
-                .offset(y: CGFloat(sin(t * 9 - Double(i) * 0.7)) * f * 0.05)
-                .padding(.leading, -f * 0.08)
-        }
-    }
-
-    private func glyph(_ c: String, color: Color, size: CGFloat) -> some View {
-        Text(c)
-            .font(Theme.font(size, .black))
-            .foregroundStyle(color)
-            .outlined(Theme.navy, width: max(2, size * 0.055))
-            .fixedSize()
-    }
-
-    /// SNAP! in a burst: it slams in (growing to full size and no further) and shakes for a moment.
-    private func snapWord(_ t: Double, size f: CGFloat) -> some View {
-        let grow = min(1, 0.4 + t * 5)
+    /// SNAP! lands at full size with a little shake, then fades.
+    private func snapWord(_ t: Double) -> some View {
+        let f = letter * 1.3
+        let grow = CGFloat(min(1, 0.5 + t * 5))
         let shake = CGFloat(sin(t * 70)) * f * 0.05 * CGFloat(max(0, 1 - t * 3))
-        return ZStack {
-            BurstShape(points: 12)
-                .fill(LinearGradient(colors: [Theme.sun, Color(red: 1, green: 0.5, blue: 0.1)], startPoint: .top, endPoint: .bottom))
-                .overlay(BurstShape(points: 12).stroke(Color.white, lineWidth: max(3, f * 0.07)))
-                .frame(width: f * 4.1, height: f * 1.75)
-            Text("SNAP!")
-                .font(Theme.font(f * 1.05, .black))
-                .foregroundStyle(.white)
-                .outlined(Theme.navy, width: max(2, f * 0.06))
-                .fixedSize()
+        return HStack(spacing: f * 0.16) {
+            if thunder {
+                Image(systemName: "bolt.fill").font(.system(size: f * 0.7, weight: .black)).foregroundStyle(Theme.sun)
+            } else {
+                LensDot(size: f * 0.8)
+            }
+            Text("SNAP!").font(Theme.font(f, .black)).foregroundStyle(thunder ? Color.white : Theme.red)
         }
+        .fixedSize()
+        .padding(.horizontal, f * 0.4)
+        .frame(height: f * 1.25)
+        .panel(thunder ? Theme.ink : .white, lip: thunder ? Color.black.opacity(0.35) : Theme.lip, radius: f * 0.62, depth: f * 0.12)
         .scaleEffect(grow)
         .offset(x: shake)
-    }
-
-    /// Boss Battle's SNAP!: white letters in a jagged yellow burst with an electric blue edge and glow, shaking
-    /// as the lightning strikes.
-    private func boltWord(_ t: Double, size f: CGFloat) -> some View {
-        let grow = min(1, 0.4 + t * 5)
-        let shake = CGFloat(sin(t * 80)) * f * 0.06 * CGFloat(max(0, 1 - t * 2.5))
-        let flicker = t < 0.3 ? (Int(t * 30) % 2 == 0 ? 1.0 : 0.75) : 1.0
-        return ZStack {
-            BurstShape(points: 9)
-                .fill(LinearGradient(colors: [.white, Theme.sun, Color(red: 1, green: 0.75, blue: 0.1)], startPoint: .top, endPoint: .bottom))
-                .overlay(BurstShape(points: 9).stroke(Self.electric, lineWidth: max(3, f * 0.08)))
-                .shadow(color: Self.electric, radius: f * 0.3)
-                .frame(width: f * 4.1, height: f * 1.85)
-            Text("SNAP!")
-                .font(Theme.font(f * 1.05, .black))
-                .foregroundStyle(Color(red: 0.25, green: 0.15, blue: 0.55))
-                .outlined(.white, width: max(2, f * 0.06))
-                .fixedSize()
-        }
-        .opacity(flicker)
-        .scaleEffect(grow)
-        .offset(x: shake)
+        .opacity(t > 1.2 ? max(0, 1 - (t - 1.2) / 0.4) : 1)
     }
 }
 
@@ -463,195 +327,317 @@ struct LightningLayer: View {
     }
 }
 
-/// A comic-book burst.
-struct BurstShape: Shape {
-    let points: Int
+// MARK: - Game and stage picker
 
-    func path(in rect: CGRect) -> Path {
-        var p = Path()
-        let c = CGPoint(x: rect.midX, y: rect.midY)
-        let n = points * 2
-        for i in 0...n {
-            let a = CGFloat(i) / CGFloat(n) * 2 * .pi - .pi / 2
-            let k: CGFloat = i % 2 == 0 ? 1 : 0.72
-            let q = CGPoint(x: c.x + cos(a) * rect.width / 2 * k, y: c.y + sin(a) * rect.height / 2 * k)
-            if i == 0 { p.move(to: q) } else { p.addLine(to: q) }
-        }
-        p.closeSubpath()
-        return p
-    }
-}
-
-// MARK: - Staging screen: live camera, players, and the game picker
-
-/// Floats over the live camera on the staging screen. Tiles and arrows are see-through so everyone can
-/// still see themselves. The main player's real hand is the pointer (see `GameEngine.updateMenu`).
+/// The game picker: the chosen game's own scene fills the screen, its name and what to do sit at the top, and one row
+/// of tiles runs along the bottom. The main player's hand steers (see `GameEngine.updateMenu`); a small live picture
+/// at the top right shows everyone that they are in view. Stages use the same screen.
 struct StagingOverlay: View {
     @ObservedObject var engine: GameEngine
     let scale: CGFloat
     let size: CGSize
     @Environment(\.portraitLayout) private var portrait
+    @Environment(\.topCutout) private var cutout
+    /// What the scene shows once the hand has moved off the tiles: the last one it was on.
+    @State private var lastPick: Pick?
 
-    private var tiles: [MenuTile] { MenuPages.tiles(engine.menuPage, portrait: portrait) }
-    private var stages: [GameStage] { engine.menuRange.compactMap { $0 < GameStage.count ? GameStage(kind: engine.stagesFor, index: $0) : nil } }
-    /// Tiles are two rows deep now (Kelvin, 2026-12-11: "Put more game tiles per screen"), so their contents are smaller.
-    private var tileScale: CGFloat { scale * MenuLayout.tileScale(portrait: portrait) }
+    private enum Pick: Hashable { case tile(MenuTile), stage(GameStage) }
+
+    private var picks: [Pick] {
+        engine.showingStages
+            ? engine.menuRange.compactMap { $0 < GameStage.count ? .stage(GameStage(kind: engine.stagesFor, index: $0)) : nil }
+            : MenuPages.tiles(engine.menuPage, portrait: portrait).map { .tile($0) }
+    }
+    private var hovered: Pick? {
+        guard let i = engine.menuHover, i < picks.count else { return nil }
+        return picks[i]
+    }
+    private var shown: Pick? {
+        if let hovered { return hovered }
+        if let lastPick, picks.contains(lastPick) { return lastPick }
+        return picks.first
+    }
 
     var body: some View {
         ZStack(alignment: .topLeading) {
-            ScreenHeader(text: headerText, scale: scale)
-                .padding(.leading, 24 * scale)
-
-            if engine.showingStages {
-                ForEach(Array(stages.enumerated()), id: \.element) { i, stage in
-                    let r = MenuLayout.rect(i, count: stages.count, portrait: portrait)
-                    let hovered = engine.menuHover == i
-                    StageTile(stage: stage, earned: engine.stars(stage), scale: tileScale * 1.5, hovered: hovered,
-                              progress: hovered ? engine.menuHoverProgress : 0, time: engine.clock)
-                        .frame(width: r.width * size.width, height: r.height * size.height)
-                        .position(x: r.midX * size.width, y: r.midY * size.height)
-                        .onTapGesture { engine.pick(stage: stage) }
-                }
-            } else {
-                ForEach(Array(tiles.enumerated()), id: \.element) { i, tile in
-                    let r = MenuLayout.rect(i, count: tiles.count, portrait: portrait)
-                    let hovered = engine.menuHover == i
-                    MenuTileView(tile: tile, scale: tileScale, compact: true, hovered: hovered,
-                                 progress: hovered ? engine.menuHoverProgress : 0, time: engine.clock)
-                        .frame(width: r.width * size.width, height: r.height * size.height)
-                        .position(x: r.midX * size.width, y: r.midY * size.height)
-                        .onTapGesture { engine.choose(tile) }
-                }
-            }
-
+            Backdrop(name: hero, size: size)
+                .id(hero)
+                .transition(.opacity)
+            info
+                .padding(.leading, 30 * scale)
+                .padding(.top, portrait ? max(86 * scale, cutout + 8) : 28 * scale)
+            team
+                .padding(.trailing, 30 * scale)
+                // Upright, the phone's gear button is in the corner.
+                .padding(.top, portrait ? max(330 * scale, cutout + 240 * scale) : 28 * scale)
+                .frame(width: size.width, alignment: .trailing)
+            ForEach(Array(picks.enumerated()), id: \.element) { i, pick in tile(i, pick) }
             arrow(-1)
             if engine.menuHasPages { arrow(1) }
-
-            TeamStrip(players: engine.players, clock: engine.clock, scale: scale)
-                .frame(width: size.width)
-                .position(x: size.width / 2, y: size.height - 118 * scale)
-
-            hintCard
-                .frame(width: size.width)
-                .position(x: size.width / 2, y: size.height - 46 * scale)
-
-            if let c = engine.menuCursor {
-                HandPointer(color: engine.pointerColor,
-                            progress: engine.menuHover != nil || engine.menuArrow != nil ? engine.menuHoverProgress : 0,
-                            hold: engine.pickHold, scale: scale)
-                    .position(x: c.x * size.width, y: c.y * size.height)
-                    .allowsHitTesting(false)
+            if engine.menuCursor == nil {
+                HintPill(text: engine.hint, scale: scale)
+                    .frame(width: size.width)
+                    .position(x: size.width / 2, y: size.height * (portrait ? 0.47 : 0.575))
             }
+            pointer
         }
         .frame(width: size.width, height: size.height)
         .animation(Theme.bounce, value: engine.menuHover)
         .animation(Theme.bounce, value: engine.menuArrow)
         .animation(Theme.bounce, value: engine.showingStages)
         .animation(Theme.bounce, value: engine.menuPage)
+        .onChange(of: hovered) { _, now in if let now { lastPick = now } }
     }
 
-    /// No page count: "Pick a game · 1/2" read as "pick 2 games" (Kelvin, 2026-12-11). The arrow shows there is more.
-    private var headerText: String {
-        engine.showingStages ? "\(engine.stagesFor.title): pick a stage" : "Pick a game"
+    private var hero: String {
+        switch shown {
+        case let .tile(.mode(k)): return k.hero
+        case let .stage(st): return st.kind.hero
+        default: return "HeroParty"
+        }
+    }
+
+    // MARK: What it is
+
+    @ViewBuilder private var info: some View {
+        switch shown {
+        case let .stage(st):
+            card(title: st.title, text: st.twist) {
+                PickChip(text: "Stage \(st.number)", dark: true, scale: scale)
+                HStack(spacing: 3 * scale) {
+                    ForEach(0..<3, id: \.self) { k in
+                        Image(systemName: "star.fill").foregroundStyle(k < engine.stars(st) ? Theme.sun : Theme.track)
+                    }
+                }
+                .font(.system(size: 24 * scale, weight: .black))
+            }
+        case let .tile(.mode(k)):
+            card(title: k.title, text: k.howTo) {
+                PickChip(text: k.minPlayers > 1 ? "\(k.minPlayers) to 4" : "1 to 4", symbol: "person.2.fill", scale: scale)
+                if k.isNew { PickChip(text: "New", dark: true, scale: scale) }
+            }
+        default:
+            card(title: "Party Mix", text: "Three surprise games, one big winner!") {
+                PickChip(text: "1 to 4", symbol: "person.2.fill", scale: scale)
+            }
+        }
+    }
+
+    private func card<Chips: View>(title: String, text: String, @ViewBuilder chips: () -> Chips) -> some View {
+        VStack(alignment: .leading, spacing: 4 * scale) {
+            Text(title)
+                .font(Theme.font(50 * scale, .black)).foregroundStyle(Theme.ink)
+                .lineLimit(1).minimumScaleFactor(0.6)
+            Text(text)
+                .font(Theme.font(22 * scale, .heavy)).foregroundStyle(Theme.soft)
+                .lineLimit(2).minimumScaleFactor(0.8)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 10 * scale) { chips() }
+                .padding(.top, 8 * scale)
+        }
+        .padding(.horizontal, 28 * scale)
+        .padding(.top, 12 * scale)
+        .padding(.bottom, 20 * scale)
+        .frame(width: min(470 * scale, size.width - 60 * scale), alignment: .leading)
+        .panel(radius: 36 * scale, depth: 8 * scale)
+    }
+
+    // MARK: Who's here
+
+    private var team: some View {
+        VStack(alignment: .trailing, spacing: 14 * scale) {
+            HStack(spacing: 7 * scale) {
+                ForEach(engine.players) { p in
+                    BuddyView(slot: p.slot, size: 48 * scale, border: false)
+                        .opacity(engine.clock - p.lastSeen > 2 ? 0.35 : 1)
+                }
+            }
+            .padding(6 * scale)
+            .panel(radius: 30 * scale, depth: 7 * scale)
+            // The phone's own gear button sits in this corner when the game is on the phone.
+            .padding(.trailing, engine.tvConnected || portrait ? 0 : 66)
+            MirrorView(engine: engine, height: 132 * scale)
+        }
+    }
+
+    // MARK: Tiles
+
+    private func tile(_ i: Int, _ pick: Pick) -> some View {
+        let r = MenuLayout.rect(i, count: picks.count, portrait: portrait)
+        let on = engine.menuHover == i
+        let w = r.width * size.width, h = r.height * size.height
+        return Group {
+            switch pick {
+            case let .tile(.mode(k)): PickTile(title: k.title, art: k.art, scale: scale, ring: on ? engine.pointerColor : nil)
+            case .tile(.party): PickTile(title: "Party Mix", art: "TileParty", scale: scale, ring: on ? engine.pointerColor : nil)
+            case let .stage(st): StageTile(stage: st, earned: engine.stars(st), scale: scale, ring: on ? engine.pointerColor : nil)
+            }
+        }
+        // The chosen tile is drawn at full size and the others smaller, never zoomed past it, so it stays sharp.
+        .frame(width: w * (on ? 1.16 : 0.9), height: h * (on ? (portrait ? 1.06 : 0.86) : (portrait ? 0.88 : 0.64)))
+        .position(x: r.midX * size.width, y: r.maxY * size.height - h * (on ? (portrait ? 0.5 : 0.52) : (portrait ? 0.5 : 0.44)))
+        .zIndex(on ? 1 : 0)
+        .onTapGesture {
+            switch pick {
+            case let .tile(t): engine.choose(t)
+            case let .stage(st): engine.pick(stage: st)
+            }
+        }
     }
 
     private func arrow(_ d: Int) -> some View {
         let r = MenuLayout.arrowRect(d, portrait: portrait)
-        // Laid out at the hovered size and shrunk when idle, never scaled above 1 (keeps the symbol sharp).
-        let side = min(r.width * size.width, r.height * size.height) * 0.8 * 1.1
-        let hovered = engine.menuArrow == d
-        // On the first page the left arrow goes back: from the stages to the games, from the games to
-        // "Who's playing?".
+        let side = 76 * scale
+        let on = engine.menuArrow == d
+        // On the first page the left arrow goes back: from the stages to the games, from the games to "Who's playing?".
         let back = d < 0 && engine.menuPage == 0
         let players = back && !engine.showingStages
         return ZStack {
-            Circle().fill(Color.white.opacity(hovered ? 0.55 : 0.3))
-            Circle().stroke(Color.white, lineWidth: 5 * scale)
-            Circle().trim(from: 0, to: hovered ? engine.menuHoverProgress : 0)
-                .stroke(Theme.sun, style: StrokeStyle(lineWidth: 10 * scale, lineCap: .round))
-                .rotationEffect(.degrees(-90))
-                .padding(-8 * scale)
-            if players {
-                // Inside the circle: on a phone held sideways the camera cutout can sit right under the arrow.
-                VStack(spacing: side * 0.02) {
-                    Image(systemName: "person.2.fill")
-                        .font(.system(size: side * 0.3, weight: .black))
-                    Text("Players")
-                        .font(Theme.font(side * 0.15, .black))
-                        .fixedSize()
-                }
-                .foregroundStyle(.white)
-                .shadow(color: Theme.navy.opacity(0.6), radius: 0, x: 0, y: 2 * scale)
-            } else {
-                Image(systemName: back ? "arrow.uturn.backward" : (d < 0 ? "arrowtriangle.backward.fill" : "arrowtriangle.forward.fill"))
-                    .font(.system(size: side * 0.42, weight: .black))
-                    .foregroundStyle(.white)
-                    .shadow(color: Theme.navy.opacity(0.6), radius: 0, x: 0, y: 3 * scale)
-            }
+            Circle().fill(Theme.lip).offset(y: 7 * scale)
+            Circle().fill(Color.white)
+            Image(systemName: players ? "person.2.fill" : (back ? "arrow.uturn.backward" : (d < 0 ? "chevron.left" : "chevron.right")))
+                .font(.system(size: side * (players ? 0.38 : 0.44), weight: .black))
+                .foregroundStyle(Theme.ink)
+            if on { HoldRing(progress: engine.menuHoverProgress, color: engine.pointerColor, width: 8 * scale) }
         }
         .frame(width: side, height: side)
-        .scaleEffect(hovered ? 1 : 1 / 1.1)
         .position(x: r.midX * size.width, y: r.midY * size.height)
         .onTapGesture { engine.turnPage(d) }
+        .accessibilityLabel(players ? "Change players" : (back ? "Back" : (d < 0 ? "Page back" : "More")))
     }
 
-    private var hintCard: some View {
-        HintCard(text: hoverHint ?? engine.hint, scale: scale)
-    }
-
-    /// The tiles are small, so the hovered game's how-to (or the stage's twist) shows in the hint card instead.
-    private var hoverHint: String? {
-        guard let i = engine.menuHover else { return nil }
-        if engine.showingStages {
-            guard i < stages.count else { return nil }
-            let st = stages[i]
-            return "Stage \(st.number): \(st.title) · \(st.twist)"
-        }
-        guard i < tiles.count else { return nil }
-        switch tiles[i] {
-        case let .mode(k): return "\(k.title): \(k.howTo)"
-        case .party: return "Party Mode: 3 random games, one big scoreboard!"
+    @ViewBuilder private var pointer: some View {
+        if let c = engine.menuCursor {
+            HandPointer(slot: engine.pointerSlot,
+                        progress: engine.menuHover != nil || engine.menuArrow != nil ? engine.menuHoverProgress : 0,
+                        scale: scale)
+                .position(x: c.x * size.width, y: c.y * size.height)
+                .zIndex(2)
         }
     }
 }
 
-/// The main player's hand, drawn where their real hand is, with a ring that fills while they hold still.
-struct HandPointer: View {
-    let color: Color
-    let progress: Double
-    /// Seconds a full hold takes, for the countdown next to the hand.
-    let hold: Double
+/// A small rounded fact on the picker's card: how many can play, New, the stage number.
+struct PickChip: View {
+    let text: String
+    var symbol: String?
+    var dark = false
     let scale: CGFloat
 
     var body: some View {
-        ZStack {
-            Circle().fill(color.opacity(0.75))
-            Circle().stroke(Color.white, lineWidth: 5 * scale)
-            Circle().trim(from: 0, to: progress)
-                .stroke(Theme.sun, style: StrokeStyle(lineWidth: 9 * scale, lineCap: .round))
-                .rotationEffect(.degrees(-90))
-                .padding(-9 * scale)
-            Image(systemName: "hand.raised.fill")
-                .font(.system(size: 38 * scale, weight: .bold))
-                .foregroundStyle(.white)
-            if progress > 0 {
-                Text("\(max(1, Int(ceil((1 - progress) * hold))))")
-                    .font(Theme.font(30 * scale, .black)).foregroundStyle(.white)
-                    .outlined(Theme.navy, width: 2 * scale)
-                    .offset(x: 52 * scale, y: -30 * scale)
+        HStack(spacing: 7 * scale) {
+            if let symbol { Image(systemName: symbol).font(.system(size: 17 * scale, weight: .black)) }
+            Text(text).font(Theme.font(20 * scale, .black))
+        }
+        .foregroundStyle(dark ? Color.white : Theme.ink)
+        .padding(.horizontal, 16 * scale)
+        .frame(height: 38 * scale)
+        .background(Capsule().fill(dark ? Theme.ink : Theme.well))
+        .fixedSize()
+    }
+}
+
+/// A game on the picker: its picture on a white card, with the pointing player's color around the chosen one.
+struct PickTile<Badge: View>: View {
+    let title: String
+    let art: String
+    let scale: CGFloat
+    let ring: Color?
+    @ViewBuilder let badge: () -> Badge
+
+    init(title: String, art: String, scale: CGFloat, ring: Color?, @ViewBuilder badge: @escaping () -> Badge) {
+        self.title = title
+        self.art = art
+        self.scale = scale
+        self.ring = ring
+        self.badge = badge
+    }
+
+    var body: some View {
+        let on = ring != nil
+        let r = (on ? 32 : 25) * scale
+        VStack(spacing: 0) {
+            GeometryReader { g in
+                Image(art)
+                    .resizable()
+                    .interpolation(.high)
+                    .scaledToFill()
+                    .frame(width: g.size.width, height: g.size.height)
+                    .clipShape(RoundedRectangle(cornerRadius: r * 0.76, style: .continuous))
+            }
+            HStack(spacing: 8 * scale) {
+                Text(title)
+                    .font(Theme.font((on ? 28 : 19) * scale, .black)).foregroundStyle(Theme.ink)
+                    .lineLimit(1).minimumScaleFactor(0.6)
+                badge()
+            }
+            .padding(.horizontal, 4 * scale)
+            .frame(height: (on ? 44 : 32) * scale)
+        }
+        .padding(.horizontal, (on ? 8 : 6) * scale)
+        .padding(.top, (on ? 8 : 6) * scale)
+        .panel(radius: r, depth: 8 * scale)
+        .overlay {
+            if let ring {
+                RoundedRectangle(cornerRadius: r + 4 * scale, style: .continuous)
+                    .stroke(ring, lineWidth: 8 * scale).padding(-4 * scale)
             }
         }
-        .frame(width: 78 * scale, height: 78 * scale)
-        .shadow(color: color, radius: 14 * scale)
+        .contentShape(Rectangle())
+    }
+}
+
+extension PickTile where Badge == EmptyView {
+    init(title: String, art: String, scale: CGFloat, ring: Color?) {
+        self.init(title: title, art: art, scale: scale, ring: ring) { EmptyView() }
+    }
+}
+
+/// The main player's pointer: their buddy, in a ring that fills while they hold still.
+struct HandPointer: View {
+    let slot: Int
+    let progress: Double
+    let scale: CGFloat
+
+    var body: some View {
+        let s = 88 * scale
+        ZStack {
+            Circle().fill(Theme.lip).offset(y: 6 * scale)
+            Circle().fill(Color.white)
+            HoldRing(progress: progress, color: PlayerPalette.color(slot), width: 9 * scale)
+            BuddyView(slot: slot, size: s - 25 * scale, border: false)
+        }
+        .frame(width: s, height: s)
+        .allowsHitTesting(false)
+    }
+}
+
+/// One line of help, on white.
+struct HintPill: View {
+    let text: String
+    let scale: CGFloat
+
+    var body: some View {
+        if !text.isEmpty {
+            Text(text)
+                .font(Theme.font(21 * scale, .heavy))
+                .foregroundStyle(Theme.ink)
+                .lineLimit(2)
+                .minimumScaleFactor(0.8)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 24 * scale)
+                .padding(.vertical, 9 * scale)
+                .panel(radius: 24 * scale, depth: 6 * scale)
+                .padding(.horizontal, 40 * scale)
+        }
     }
 }
 
 // MARK: - Who's playing?
 
-/// "Who's playing?" (Kelvin, 2026-12-11): the live camera with a tag over everyone in frame (found, checking,
-/// or not a player yet), the players found so far in seats along the bottom, and "Let's play!" at the top.
-/// The main player holds a hand on it to lock the players and go to the game picker. Only saved players can
-/// play; new players are added on the phone first.
+/// "Who's playing?" (Kelvin, 2026-12-11): the live room with a tag over everyone in frame, the players found so far
+/// along the bottom, and "Let's play!" next to them. The main player holds a hand on it to lock the players and go to
+/// the game picker. Only saved players can play; new players are added on the phone first.
 struct IdentifyOverlay: View {
     @ObservedObject var engine: GameEngine
     @ObservedObject private var store = ProfileStore.shared
@@ -660,30 +646,28 @@ struct IdentifyOverlay: View {
     /// Phone only (the TV can't be touched): opens the players page, where new players are added.
     var onPlayers: (() -> Void)?
     @Environment(\.portraitLayout) private var portrait
+    @Environment(\.topCutout) private var cutout
 
     private var team: [Player] { engine.identifyTeam }
 
     var body: some View {
         ZStack(alignment: .topLeading) {
-            ScreenHeader(text: "Who's playing?", scale: scale)
-                .padding(.leading, 24 * scale)
+            VStack(alignment: .leading, spacing: 14 * scale) {
+                PillBanner(text: "Who’s playing?", size: 42 * scale)
+                HintPill(text: engine.hint, scale: scale)
+                    .padding(.horizontal, -40 * scale)
+                    .frame(maxWidth: 620 * scale, alignment: .leading)
+            }
+            .padding(.leading, 30 * scale)
+            .padding(.top, portrait ? max(80 * scale, cutout + 8) : 28 * scale)
 
-            goTile
+            seats
 
-            TeamSeats(team: team, scale: scale, onAdd: onPlayers,
-                      addTitle: store.profiles.isEmpty ? "Add players" : "New player")
-                .frame(width: size.width)
-                .position(x: size.width / 2, y: size.height - 150 * scale)
-
-            HintCard(text: engine.hint, scale: scale)
-                .frame(width: size.width)
-                .position(x: size.width / 2, y: size.height - 46 * scale)
+            goButton
 
             if let c = engine.menuCursor {
-                HandPointer(color: engine.pointerColor, progress: engine.menuHover != nil ? engine.menuHoverProgress : 0,
-                            hold: engine.pickHold, scale: scale)
+                HandPointer(slot: engine.pointerSlot, progress: engine.menuHover != nil ? engine.menuHoverProgress : 0, scale: scale)
                     .position(x: c.x * size.width, y: c.y * size.height)
-                    .allowsHitTesting(false)
             }
         }
         .frame(width: size.width, height: size.height)
@@ -691,632 +675,277 @@ struct IdentifyOverlay: View {
         .animation(Theme.bounce, value: team.map(\.id))
     }
 
-    private var goTile: some View {
+    /// Four places: the players found, in the order they will be locked, then open ones.
+    private var seats: some View {
+        let w = portrait ? (size.width - 60 * scale - 12 * scale) / 2 : min(212 * scale, (size.width * 0.71 - 66 * scale) / 4)
+        let cells = ForEach(0..<4, id: \.self) { i in
+            if i < team.count {
+                SeatCard(slot: team[i].slot, name: team[i].name, width: w, scale: scale)
+            } else {
+                OpenSeat(title: i == team.count && onPlayers != nil ? (store.profiles.isEmpty ? "Add players" : "New player") : nil,
+                         width: w, scale: scale)
+                    .onTapGesture { onPlayers?() }
+            }
+        }
+        return Group {
+            if portrait {
+                LazyVGrid(columns: [GridItem(.fixed(w), spacing: 12 * scale), GridItem(.fixed(w), spacing: 12 * scale)], spacing: 16 * scale) { cells }
+                    .frame(width: size.width, height: size.height * 0.845, alignment: .bottom)
+            } else {
+                HStack(spacing: 12 * scale) { cells }
+                    .padding(.leading, 30 * scale)
+                    .padding(.bottom, 30 * scale)
+                    .frame(width: size.width, height: size.height, alignment: .bottomLeading)
+            }
+        }
+    }
+
+    private var goButton: some View {
         let r = IdentifyLayout.goRect(portrait: portrait)
         let ready = !team.isEmpty
-        let hovered = ready && engine.menuHover == 0
-        let names = GameEngine.joined(team.map(\.name))
-        return PickerTileView(title: "Let's play!", subtitle: ready ? "Lock in \(names)" : "Find a saved player first",
-                              art: "TileArcade",
-                              colors: ready ? [Theme.mint, Color(red: 0.1, green: 0.62, blue: 0.5)] : [Color.gray, Color.gray.opacity(0.7)],
-                              scale: scale * (portrait ? 0.62 : 0.56), hovered: hovered,
-                              progress: hovered ? engine.menuHoverProgress : 0, time: engine.clock)
-            .opacity(ready ? 1 : 0.5)
-            .frame(width: r.width * size.width, height: r.height * size.height)
-            .position(x: r.midX * size.width, y: r.midY * size.height)
+        let on = ready && engine.menuHover == 0
+        return BigButton(title: "Let’s play!", main: true, scale: scale, ring: on ? engine.pointerColor : nil)
+            .opacity(ready ? 1 : 0.45)
+            .position(x: r.midX * size.width, y: portrait ? r.midY * size.height : size.height - 74 * scale)
             .onTapGesture { engine.lockPlayers() }
     }
 }
 
-/// The players found on "Who's playing?", in the order they get locked (priority, so colors match), then the
-/// open seats. Four seats: only 4 can play. On the phone (tabletop mode) a "New player" card follows them.
-struct TeamSeats: View {
-    let team: [Player]
-    let scale: CGFloat
-    /// Phone only (the TV can't be touched): opens the players page, where new players are added.
-    var onAdd: (() -> Void)?
-    var addTitle = "New player"
-
-    var body: some View {
-        HStack(spacing: 14 * scale) {
-            ForEach(0..<4, id: \.self) { i in
-                if i < team.count {
-                    seat(team[i], number: i + 1)
-                } else {
-                    openSeat
-                }
-            }
-            if let onAdd {
-                Button(action: onAdd) { addCard }.buttonStyle(.plain)
-            }
-        }
-    }
-
-    private var addCard: some View {
-        VStack(spacing: 4 * scale) {
-            Image(systemName: "person.crop.circle.badge.plus")
-                .font(.system(size: 38 * scale, weight: .black))
-                .frame(width: 64 * scale, height: 64 * scale)
-            Text(addTitle)
-                .font(Theme.font(17 * scale, .black))
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-        }
-        .foregroundStyle(Theme.navy)
-        .frame(width: 128 * scale)
-        .padding(.vertical, 8 * scale)
-        .background(RoundedRectangle(cornerRadius: 24 * scale).fill(Theme.sun.opacity(0.85)))
-        .partyCard(Theme.sun, radius: 24 * scale, scale: scale * 0.6)
-    }
-
-    /// Seats are numbered P1 to P4 in locking order. No crown for the main player: it looked like the winner
-    /// (Kelvin, 2026-12-11), and P1 says enough.
-    private func seat(_ p: Player, number: Int) -> some View {
-        VStack(spacing: 4 * scale) {
-            AvatarView(player: p, size: 64 * scale)
-                .overlay(alignment: .bottomTrailing) { FoundTick(size: 26 * scale).offset(x: 6 * scale, y: 2 * scale) }
-                .overlay(alignment: .topLeading) { PlayerNumberBadge(number: number, color: p.color, scale: scale).offset(x: -10 * scale, y: -6 * scale) }
-            Text(p.name)
-                .font(Theme.font(18 * scale, .black))
-                .foregroundStyle(Theme.navy)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-        }
-        .frame(width: 128 * scale)
-        .padding(.vertical, 8 * scale)
-        .background(RoundedRectangle(cornerRadius: 24 * scale).fill(p.color.opacity(0.55)))
-        .partyCard(p.color, radius: 24 * scale, scale: scale * 0.6)
-    }
-
-    private var openSeat: some View {
-        VStack(spacing: 4 * scale) {
-            Text("?")
-                .font(Theme.font(30 * scale, .black))
-                .foregroundStyle(.white)
-                .frame(width: 64 * scale, height: 64 * scale)
-                .overlay(Circle().stroke(Color.white, style: StrokeStyle(lineWidth: 4 * scale, dash: [10 * scale, 7 * scale])))
-            Text("Open")
-                .font(Theme.font(18 * scale, .black))
-                .foregroundStyle(.white)
-        }
-        .frame(width: 128 * scale)
-        .padding(.vertical, 8 * scale)
-        .background(RoundedRectangle(cornerRadius: 24 * scale).fill(Theme.navy.opacity(0.35)))
-        .overlay(RoundedRectangle(cornerRadius: 24 * scale).stroke(Color.white.opacity(0.5), lineWidth: 2 * scale))
-    }
-}
-
-/// On the game picker: the locked players, with a padlock. Someone the camera can't see right now is faded,
-/// with a "?" (they come back when their face is seen again).
-struct TeamStrip: View {
-    let players: [Player]
-    let clock: Double
+/// A found player along the bottom of "Who's playing?": buddy, name and a tick.
+struct SeatCard: View {
+    let slot: Int
+    let name: String
+    let width: CGFloat
     let scale: CGFloat
 
     var body: some View {
         HStack(spacing: 10 * scale) {
-            Image(systemName: "lock.fill")
-                .font(.system(size: 20 * scale, weight: .black))
-                .foregroundStyle(Theme.navy)
-            ForEach(players) { p in
-                let gone = clock - p.lastSeen > 2
-                HStack(spacing: 6 * scale) {
-                    AvatarView(player: p, size: 38 * scale)
-                        .overlay {
-                            if gone {
-                                Text("?").font(Theme.font(24 * scale, .black)).foregroundStyle(.white)
-                                    .frame(width: 38 * scale, height: 38 * scale)
-                                    .background(Circle().fill(Theme.navy.opacity(0.55)))
-                            }
-                        }
-                    Text(p.name)
-                        .font(Theme.font(16 * scale, .black))
-                        .foregroundStyle(Theme.navy)
-                        .lineLimit(1)
-                }
-                .opacity(gone ? 0.6 : 1)
+            BuddyView(slot: slot, size: 62 * scale, border: false)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(name).font(Theme.font(27 * scale, .black)).foregroundStyle(Theme.ink)
+                Text(PlayerPalette.buddy(slot).title).font(Theme.font(17 * scale, .heavy)).foregroundStyle(Theme.soft)
             }
+            .lineLimit(1).minimumScaleFactor(0.6)
+            Spacer(minLength: 0)
+            FoundTick(size: 28 * scale)
         }
-        .padding(.leading, 14 * scale).padding(.trailing, 16 * scale).padding(.vertical, 6 * scale)
-        .partyCard(radius: 26 * scale, scale: scale * 0.6)
+        .padding(.horizontal, 12 * scale)
+        .frame(width: width, height: 86 * scale)
+        .panel(radius: 29 * scale, depth: 8 * scale)
     }
 }
 
-struct MenuTileView: View {
-    let tile: MenuTile
+/// A free place. On the phone the first one adds a new player.
+struct OpenSeat: View {
+    let title: String?
+    let width: CGFloat
     let scale: CGFloat
-    var compact = false
-    let hovered: Bool
-    let progress: Double
-    let time: Double
 
     var body: some View {
-        switch tile {
-        case let .mode(k):
-            PickerTileView(title: k.title, subtitle: k.howTo, art: k.art, colors: k.colors, isNew: k.isNew, compact: compact,
-                           scale: scale, hovered: hovered, progress: progress, time: time)
-        case .party:
-            PickerTileView(title: "Party Mode", subtitle: "3 random games, one big scoreboard!", art: "TileParty",
-                           colors: [Theme.sun, Theme.coral], compact: compact, scale: scale, hovered: hovered, progress: progress, time: time)
+        HStack(spacing: 10 * scale) {
+            Image(systemName: title == nil ? "person.fill" : "plus")
+                .font(.system(size: 26 * scale, weight: .black))
+                .frame(width: 62 * scale, height: 62 * scale)
+                .background(Circle().fill(Theme.well))
+            Text(title ?? "Open")
+                .font(Theme.font(22 * scale, .black))
+                .lineLimit(1).minimumScaleFactor(0.6)
+            Spacer(minLength: 0)
         }
+        .foregroundStyle(title == nil ? Theme.soft : Theme.ink)
+        .padding(.horizontal, 12 * scale)
+        .frame(width: width, height: 86 * scale)
+        .panel(title == nil ? Color.white.opacity(0.7) : .white, radius: 29 * scale, depth: 8 * scale)
+        .contentShape(Rectangle())
     }
 }
 
-/// A see-through tile over the live camera, picked by holding the hand on it (staging and results screens).
-struct PickerTileView: View {
+/// The big rounded button: red for the main thing to do on a screen, white for the others.
+struct BigButton: View {
     let title: String
-    let subtitle: String
-    /// A rendered Kenney 3D model (CC0) from the asset catalog.
-    let art: String
-    let colors: [Color]
-    var isNew = false
-    /// Small tiles (the two-row game picker): no subtitle, which shows in the hint card instead.
-    var compact = false
+    var symbol: String?
+    var main = false
     let scale: CGFloat
-    let hovered: Bool
-    let progress: Double
-    let time: Double
+    /// The pointing player's color while their hand is on it.
+    var ring: Color?
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 36 * scale)
-        VStack(spacing: 8 * scale) {
-            ZStack {
-                Circle().fill(LinearGradient(colors: colors, startPoint: .top, endPoint: .bottom))
-                Circle().stroke(Color.white, lineWidth: 6 * scale)
-                // Rendered Kenney 3D model (CC0), big enough to stay sharp at 3x.
-                Image(art)
-                    .resizable()
-                    .interpolation(.high)
-                    .scaledToFit()
-                    .frame(width: 112 * scale, height: 112 * scale)
-                    .shadow(color: Theme.navy.opacity(0.35), radius: 0, x: 0, y: 4 * scale)
-            }
-            .frame(width: 130 * scale, height: 130 * scale)
-            .rotationEffect(.degrees(hovered ? sin(time * 8) * 6 : 0))
-            // Big, solid outline and two lines allowed, so names stay sharp instead of being shrunk.
-            Text(title)
-                .font(Theme.font(46 * scale, .black))
-                .foregroundStyle(.white)
-                .multilineTextAlignment(.center)
-                .lineLimit(2)
-                .minimumScaleFactor(0.85)
-                .outlined(Theme.navy, width: 3 * scale)
-                .padding(.horizontal, 12 * scale)
-            if hovered && !compact {
-                Text(subtitle)
-                    .font(Theme.font(20 * scale, .bold))
-                    .foregroundStyle(.white)
-                    .outlined(Theme.navy.opacity(0.6), width: 1.5 * scale)
-                    .multilineTextAlignment(.center)
-                    .lineLimit(2)
-                    .minimumScaleFactor(0.7)
-                    .padding(.horizontal, 20 * scale)
-            }
-            if hovered {
-                ChunkyBar(value: progress, width: (compact ? 170 : 220) * scale, height: 22 * scale)
-            }
+        HStack(spacing: 13 * scale) {
+            if let symbol { Image(systemName: symbol).font(.system(size: 31 * scale, weight: .black)) }
+            Text(title).font(Theme.font(35 * scale, .black)).lineLimit(1)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        // See-through, so players can still see themselves behind the tiles.
-        .background(shape.fill(LinearGradient(colors: colors.map { $0.opacity(hovered ? 0.5 : 0.3) }, startPoint: .top, endPoint: .bottom)))
-        .overlay(shape.stroke(hovered ? Color.white : Color.white.opacity(0.75), lineWidth: (hovered ? 8 : 5) * scale))
-        .overlay(shape.stroke(Theme.sun, lineWidth: hovered ? 14 * scale : 0).padding(-10 * scale))
-        .overlay(alignment: .topTrailing) {
-            if isNew {
-                Text("NEW!")
-                    .font(Theme.font(22 * scale, .black)).foregroundStyle(Theme.navy)
-                    .padding(.horizontal, 12 * scale).padding(.vertical, 4 * scale)
-                    .background(Capsule().fill(Theme.sun))
-                    .overlay(Capsule().stroke(Color.white, lineWidth: 3 * scale))
-                    .offset(x: 8 * scale, y: -10 * scale)
-            }
+        .fixedSize()
+        .foregroundStyle(main ? Color.white : Theme.ink)
+        .padding(.horizontal, 32 * scale)
+        .frame(height: 84 * scale)
+        .panel(main ? Theme.red : .white, lip: main ? Theme.redLip : Theme.lip, radius: 42 * scale, depth: 8 * scale)
+        .overlay {
+            if let ring { Capsule().stroke(ring, lineWidth: 8 * scale).padding(-4 * scale) }
         }
-        // Idle tiles sit slightly smaller; the hovered one is shown at full size (never zoomed above 1).
-        .scaleEffect(hovered ? 1 : 0.95)
-    }
-}
-
-/// The yellow hint card along the bottom of the staging and results screens.
-struct HintCard: View {
-    let text: String
-    let scale: CGFloat
-
-    var body: some View {
-        HStack(spacing: 8 * scale) {
-            Text(text)
-                .foregroundStyle(Theme.navy)
-                .lineLimit(2)
-                // A long hint gets a slightly smaller font (still drawn sharp) rather than being cut off.
-                .minimumScaleFactor(0.75)
-                .multilineTextAlignment(.center)
-        }
-        .font(Theme.font(22 * scale, .heavy))
-        .padding(.horizontal, 22 * scale).padding(.vertical, 10 * scale)
-        .partyCard(Theme.sun, radius: 26 * scale, scale: scale * 0.8)
-        .padding(.horizontal, 40 * scale)
+        .contentShape(Capsule())
     }
 }
 
 // MARK: - Title screen
 
-/// The first screen, in a warm "photo studio" style: a spotlight on the crew (Kenney CC0 3D models rendered to
-/// large PNGs: the fox and two space buddies) around Snappy on a podium, polaroids, a big START, the
-/// gallery, and the saved players bottom right (first 4, then "+N"). The camera is off here.
-/// Laid out on a 1280 × 720 design (landscape) or stacked when upright.
+/// The first screen: the six animals waving from the market stage in front of the giant red camera, the logo, and one
+/// thing to press. The camera is off here.
 struct TitleOverlay: View {
     @ObservedObject var engine: GameEngine
     @ObservedObject private var store = ProfileStore.shared
     let scale: CGFloat
     let size: CGSize
     @Environment(\.portraitLayout) private var portrait
+    @Environment(\.topCutout) private var cutout
     /// Phone-only tap targets (the TV can't be touched).
     var onPlayers: (() -> Void)?
     var onGallery: (() -> Void)?
 
-    private var t: Double { engine.clock }
-
-    /// The title's own scale: the screen's game scale (which tabletop mode boosts by 1.25), capped so the
-    /// whole 1280 × 720 design (760 × 1280 upright) fits inside a margin on any screen shape, e.g. iPhone Duo.
-    private var k: CGFloat {
-        let fit = portrait ? min((size.width - 40) / 760, (size.height - 60) / 1280)
-                           : min((size.width - 60) / 1280, (size.height - 40) / 720)
-        return max(0.3, min(scale, fit))
-    }
+    /// The TV has no touch: the game starts from the phone.
+    private var onTV: Bool { onPlayers == nil }
 
     var body: some View {
         ZStack {
-            TitleBackdrop(scale: k, portrait: portrait)
-            if portrait { portraitLayout } else { landscapeLayout }
-            CornerBrackets(scale: k)
+            Backdrop(name: portrait ? WorldArt.titleTall : WorldArt.title, size: size)
+            VStack(spacing: 0) {
+                TitleLogo(width: min(size.width * (portrait ? 0.9 : 0.54), size.height * (portrait ? 0.6 : 0.96)))
+                    .padding(.top, portrait ? max(110 * scale, cutout + 60 * scale) : 28 * scale)
+                Spacer(minLength: 0)
+                if onTV {
+                    PillBanner(text: "Press Play on the phone", size: 34 * scale)
+                        .padding(.bottom, 30 * scale)
+                } else if portrait {
+                    VStack(spacing: 22 * scale) {
+                        play
+                        HStack(spacing: 16 * scale) { players; gallery }
+                    }
+                    .padding(.bottom, 70 * scale)
+                } else {
+                    HStack(spacing: 18 * scale) { players; play; gallery }
+                        .padding(.bottom, 30 * scale)
+                }
+            }
+            .frame(width: size.width, height: size.height)
         }
         .frame(width: size.width, height: size.height)
         .clipped()
     }
 
-    // Positions are in a 1280 × 720 design, scaled and centered on the real screen.
-    private func at(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
-        // Across: uniform scale, centered. Down: spread over the full height so taller screens don't leave
-        // empty bands, while the items themselves keep the uniform scale.
-        let ox = (size.width - 1280 * k) / 2
-        let sy = max(k, (size.height - 40) / 720), oy = (size.height - 720 * sy) / 2
-        return CGPoint(x: ox + x * k, y: oy + y * sy)
-    }
-
-    private var landscapeLayout: some View {
-        ZStack {
-            Polaroid(characters: ["CrewPanda", "CrewPink"], tilt: -8, scale: k).position(at(960, 120))
-            Polaroid(characters: ["CrewChick"], tilt: 10, scale: k * 0.8).position(at(1130, 180))
-            Polaroid(characters: ["CrewGreen", "CrewFox"], tilt: -10, scale: k * 0.9).position(at(70, 380))
-            Polaroid(characters: ["CrewPurple", "CrewPanda"], tilt: 12, scale: k * 0.8).position(at(590, 330))
-            CrewStage(scale: k, time: t).position(at(350, 520))
-            TitleLogo(scale: k).position(at(330, 165))
-            StartButton(scale: k, time: t) { engine.startFromTitle() }.position(at(870, 390))
-            GalleryButton(scale: k) { onGallery?() }.position(at(1180, 390))
-            playersStrip.position(at(980, 640))
-        }
-    }
-
-    private var portraitLayout: some View {
-        VStack(spacing: 18 * k) {
-            TitleLogo(scale: k * 1.1)
-                .frame(height: 300 * k)
-            // The fox's ears rise above the stage's own frame, so leave room for the logo's "PARTY GAME!" tag.
-            CrewStage(scale: k * 1.1, time: t)
-                .frame(height: 420 * k)
-                .padding(.top, 48 * k)
-            StartButton(scale: k * 1.15, time: t) { engine.startFromTitle() }
-            GalleryButton(scale: k * 1.1) { onGallery?() }
-            playersStrip
-        }
-        .frame(width: size.width, height: size.height)
-    }
-
-    private var playersStrip: some View {
-        let shown = Array(store.profiles.prefix(4))
-        let more = store.profiles.count - shown.count
-        return HStack(alignment: .top, spacing: 20 * k) {
-            if shown.isEmpty {
-                Text("No players yet · tap to add")
-                    .font(Theme.font(20 * k, .black)).foregroundStyle(Theme.navy)
-                    .padding(.horizontal, 18 * k).padding(.vertical, 10 * k)
-                    .background(Capsule().fill(Color.white).overlay(Capsule().stroke(Theme.navy, lineWidth: 3 * k)))
+    private var play: some View {
+        Button { engine.startFromTitle() } label: {
+            HStack(spacing: 14 * scale) {
+                Image(systemName: "play.fill").font(.system(size: 38 * scale, weight: .black))
+                Text("Play").font(Theme.font(52 * scale, .black))
             }
-            ForEach(Array(shown.enumerated()), id: \.element.id) { i, p in
-                VStack(spacing: 4 * k) {
-                    ProfileBubble(profile: p, size: 72 * k)
-                        .overlay(alignment: .topTrailing) { badge(i, color: p.color).offset(x: 12 * k, y: -6 * k) }
-                    nameTag(p.name)
+            .foregroundStyle(.white)
+            .padding(.horizontal, 62 * scale)
+            .frame(height: 104 * scale)
+            .panel(Theme.red, lip: Theme.redLip, radius: 52 * scale, depth: 10 * scale)
+        }
+        .buttonStyle(PressButtonStyle())
+    }
+
+    private var players: some View {
+        Button { onPlayers?() } label: {
+            HStack(spacing: -12 * scale) {
+                if store.profiles.isEmpty {
+                    Text("Add players").font(Theme.font(27 * scale, .black)).foregroundStyle(Theme.ink)
+                        .padding(.horizontal, 18 * scale)
+                }
+                ForEach(store.profiles.prefix(4)) { p in ProfileBubble(profile: p, size: 58 * scale) }
+                if store.profiles.count > 4 {
+                    Text("+\(store.profiles.count - 4)").font(Theme.font(23 * scale, .black)).foregroundStyle(Theme.ink)
+                        .padding(.leading, 20 * scale).padding(.trailing, 6 * scale)
                 }
             }
-            if more > 0 {
-                VStack(spacing: 4 * k) {
-                    Text("+\(more)")
-                        .font(Theme.font(28 * k, .black)).foregroundStyle(Theme.navy)
-                        .frame(width: 72 * k, height: 72 * k)
-                        .background(Circle().fill(Color.white))
-                        .overlay(Circle().stroke(Theme.navy, style: StrokeStyle(lineWidth: 4 * k, dash: [8 * k, 6 * k])))
-                    nameTag("All…")
-                }
-            }
+            .padding(.horizontal, 10 * scale)
+            .frame(height: 78 * scale)
+            .panel(radius: 39 * scale, depth: 8 * scale)
         }
-        .contentShape(Rectangle())
-        .onTapGesture { onPlayers?() }
+        .buttonStyle(PressButtonStyle())
+        .accessibilityLabel("Players")
     }
 
-    /// P1, P2... in priority order. P1 used to wear a crown, which read as "the winner" (Kelvin, 2026-12-11).
-    private func badge(_ i: Int, color: Color) -> some View {
-        PlayerNumberBadge(number: i + 1, color: color, scale: k)
-    }
-
-    private func nameTag(_ s: String) -> some View {
-        Text(s)
-            .font(Theme.font(14 * k, .black)).foregroundStyle(Theme.navy).lineLimit(1)
-            .frame(width: 78 * k)
-            .padding(.vertical, 3 * k)
-            .background(Capsule().fill(Color.white).overlay(Capsule().stroke(Theme.navy, lineWidth: 2.5 * k)))
-    }
-}
-
-/// Warm studio wall: a soft radial glow, a spotlight beam, falling confetti and twinkles.
-struct TitleBackdrop: View {
-    let scale: CGFloat
-    let portrait: Bool
-
-    var body: some View {
-        GeometryReader { g in
-            ZStack {
-                RadialGradient(colors: [Color(red: 1, green: 0.98, blue: 0.91), Color(red: 1, green: 0.94, blue: 0.72), Color(red: 1, green: 0.88, blue: 0.54)],
-                               center: UnitPoint(x: portrait ? 0.5 : 0.3, y: 0.35), startRadius: 0, endRadius: max(g.size.width, g.size.height))
-                SpotlightBeam()
-                    .fill(LinearGradient(colors: [Color.white.opacity(0.65), Color.white.opacity(0)], startPoint: .top, endPoint: .bottom))
-                    .frame(width: g.size.width * (portrait ? 0.9 : 0.46), height: g.size.height)
-                    .position(x: g.size.width * (portrait ? 0.5 : 0.27), y: g.size.height / 2)
-                Rectangle().fill(Color(red: 1, green: 0.91, blue: 0.65).opacity(0.55))
-                    .frame(height: g.size.height * 0.15)
-                    .frame(maxHeight: .infinity, alignment: .bottom)
-                ConfettiView().opacity(0.8)
+    private var gallery: some View {
+        Button { onGallery?() } label: {
+            HStack(spacing: 10 * scale) {
+                Image(systemName: "photo.on.rectangle.angled").font(.system(size: 28 * scale, weight: .black))
+                Text("Snaps").font(Theme.font(29 * scale, .black))
             }
+            .foregroundStyle(Theme.ink)
+            .padding(.horizontal, 26 * scale)
+            .frame(height: 78 * scale)
+            .panel(radius: 39 * scale, depth: 8 * scale)
         }
-        .ignoresSafeArea()
+        .buttonStyle(PressButtonStyle())
     }
 }
 
-struct SpotlightBeam: Shape {
-    func path(in r: CGRect) -> Path {
-        var p = Path()
-        p.move(to: CGPoint(x: r.minX + r.width * 0.34, y: r.minY))
-        p.addLine(to: CGPoint(x: r.minX + r.width * 0.66, y: r.minY))
-        p.addLine(to: CGPoint(x: r.maxX, y: r.maxY))
-        p.addLine(to: CGPoint(x: r.minX, y: r.maxY))
-        p.closeSubpath()
-        return p
+/// Buttons sink a little while a finger is on them.
+struct PressButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.95 : 1)
+            .animation(.spring(response: 0.2, dampingFraction: 0.6), value: configuration.isPressed)
     }
 }
 
-/// Camera-viewfinder corners, like the frame of a photo being taken.
-struct CornerBrackets: View {
-    let scale: CGFloat
-
-    var body: some View {
-        GeometryReader { g in
-            let inset = 26 * scale, arm = 56 * scale
-            Path { p in
-                for (cx, cy, dx, dy) in [(inset, inset, 1.0, 1.0), (g.size.width - inset, inset, -1.0, 1.0),
-                                         (inset, g.size.height - inset, 1.0, -1.0), (g.size.width - inset, g.size.height - inset, -1.0, -1.0)] {
-                    p.move(to: CGPoint(x: cx, y: cy + CGFloat(dy) * arm))
-                    p.addLine(to: CGPoint(x: cx, y: cy))
-                    p.addLine(to: CGPoint(x: cx + CGFloat(dx) * arm, y: cy))
-                }
-            }
-            .stroke(Theme.navy.opacity(0.7), style: StrokeStyle(lineWidth: 7 * scale, lineCap: .round, lineJoin: .round))
-        }
-        .allowsHitTesting(false)
-    }
-}
-
-/// "Jom Snap!" in chunky multicolor letters, with a camera lens for the "o".
+/// "Jom Snap!" in red and yellow with a camera lens for the "o", in one white and ink sticker border. The three
+/// layers are drawn one over another from the same layout, so no letter's border covers its neighbor.
 struct TitleLogo: View {
-    let scale: CGFloat
-    private let ink = Color(red: 0.23, green: 0.18, blue: 0.29)
+    let width: CGFloat
 
     var body: some View {
-        VStack(spacing: 6 * scale) {
-            // The logo is drawn twice from one layout: first every letter as a white sticker backing, then the
-            // colored letters with their dark outline on top. Drawing each letter with its own white border let
-            // every letter's border cover the right edge of the letter before it.
-            ZStack {
-                rows(backing: true)
-                rows(backing: false)
-            }
-            Text("PARTY GAME!")
-                .font(Theme.font(20 * scale, .black)).foregroundStyle(ink)
-                .padding(.horizontal, 18 * scale).padding(.vertical, 5 * scale)
-                .background(Capsule().fill(Color.white).overlay(Capsule().stroke(ink, lineWidth: 4 * scale)))
-        }
-    }
-
-    private func rows(backing: Bool) -> some View {
-        VStack(spacing: -24 * scale) {
-            HStack(spacing: 6 * scale) {
-                letter("J", Theme.coral, backing)
-                lens(backing)
-                letter("m", Color(red: 1, green: 0.66, blue: 0.3), backing)
-            }
-            // A little space between letters so the dark outlines don't touch either.
-            HStack(spacing: 5 * scale) {
-                letter("S", Theme.sun, backing)
-                letter("n", Color(red: 0.44, green: 0.86, blue: 0.55), backing)
-                letter("a", Color(red: 0.36, green: 0.88, blue: 1), backing)
-                letter("p", Theme.coral, backing)
-                letter("!", Color(red: 0.7, green: 0.61, blue: 1), backing)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func letter(_ s: String, _ c: Color, _ backing: Bool) -> some View {
-        let text = Text(s).font(Theme.font(128 * scale, .black))
-        if backing {
-            text.foregroundStyle(Color.white)
-                .outlined(.white, width: 4 * scale)
-                .outlined(.white, width: 9 * scale)
-        } else {
-            text.foregroundStyle(c).outlined(ink, width: 4 * scale)
-        }
-    }
-
-    @ViewBuilder
-    private func lens(_ backing: Bool) -> some View {
-        Group {
-            if backing {
-                // The same white border as the letters: 4 for the lens ring plus 9.
-                Circle().fill(Color.white).padding(-13 * scale)
-            } else {
-                Lens(scale: scale)
-            }
-        }
-        .frame(width: 84 * scale, height: 84 * scale)
-        .offset(y: 8 * scale)
-    }
-
-    private struct Lens: View {
-        let scale: CGFloat
-        var body: some View {
-            ZStack {
-                Circle().fill(Color.white)
-                Circle().stroke(Color(red: 0.23, green: 0.18, blue: 0.29), lineWidth: 8 * scale)
-                Circle().fill(Color(red: 0.17, green: 0.15, blue: 0.31)).padding(16 * scale)
-                Circle().fill(Color(red: 0.48, green: 0.36, blue: 1)).padding(29 * scale)
-                Circle().fill(Color.white).frame(width: 14 * scale, height: 14 * scale).offset(x: -10 * scale, y: -10 * scale)
-            }
-        }
-    }
-}
-
-/// The crew on their podium, bobbing to the beat, with Snappy in front.
-struct CrewStage: View {
-    let scale: CGFloat
-    let time: Double
-
-    var body: some View {
+        let u = width / 1360
         ZStack {
-            Ellipse().fill(Color(red: 0.96, green: 0.9, blue: 1))
-                .overlay(Ellipse().stroke(Color(red: 0.89, green: 0.81, blue: 0.91), lineWidth: 4 * scale))
-                .frame(width: 500 * scale, height: 92 * scale).offset(y: 120 * scale)
-            Ellipse().fill(Color(red: 1, green: 0.98, blue: 0.95))
-                .overlay(Ellipse().stroke(Color(red: 0.92, green: 0.86, blue: 0.77), lineWidth: 4 * scale))
-                .frame(width: 500 * scale, height: 92 * scale).offset(y: 105 * scale)
-            crew("CrewFox", w: 270, h: 270, x: 10, y: -95, phase: 0)
-            crew("CrewGreen", w: 215, h: 215, x: -160, y: 0, phase: 1.3)
-            crew("CrewPurple", w: 215, h: 215, x: 185, y: 0, phase: 2.6)
-            Snappy(size: 150 * scale, mood: .excited, time: time).offset(x: 10 * scale, y: 40 * scale)
+            layer(u, fill: Theme.ink, border: 31).offset(y: 14 * u)
+            layer(u, fill: Theme.ink, border: 31)
+            layer(u, fill: .white, border: 17)
+            layer(u, fill: nil, border: 0)
         }
-        .frame(width: 520 * scale, height: 380 * scale)
+        .frame(width: width, height: width * 330 / 1360)
+        .accessibilityLabel("Jom Snap!")
     }
 
-    private func crew(_ name: String, w: CGFloat, h: CGFloat, x: CGFloat, y: CGFloat, phase: Double) -> some View {
-        Image(name)
-            .resizable()
-            .scaledToFit()
-            .frame(width: w * scale, height: h * scale)
-            .offset(x: x * scale, y: y * scale - CGFloat(abs(sin(time * 2.4 + phase))) * 8 * scale)
-    }
-}
-
-/// A taped-on instant photo of the crew.
-struct Polaroid: View {
-    let characters: [String]
-    let tilt: Double
-    let scale: CGFloat
-
-    var body: some View {
-        VStack(spacing: 0) {
-            ZStack {
-                Color(red: 0.75, green: 0.9, blue: 1)
-                HStack(spacing: -16 * scale) {
-                    ForEach(Array(characters.enumerated()), id: \.offset) { _, c in
-                        Image(c).resizable().scaledToFit().frame(width: 64 * scale, height: 70 * scale)
-                    }
-                }
-                .offset(y: 12 * scale)
+    private func layer(_ u: CGFloat, fill: Color?, border: CGFloat) -> some View {
+        HStack(alignment: .center, spacing: 6 * u) {
+            glyph("J", -6, fill ?? Theme.red, u, border)
+            Group {
+                if let fill { Circle().fill(fill).padding(-border * u) } else { lens(u) }
             }
-            .frame(width: 104 * scale, height: 94 * scale)
-            .clipped()
-            .padding([.horizontal, .top], 10 * scale)
-            Spacer().frame(height: 36 * scale)
+            .frame(width: 152 * u, height: 152 * u)
+            .offset(y: 26 * u)
+            glyph("m", 4, fill ?? Theme.red, u, border)
+            Color.clear.frame(width: 44 * u, height: 1)
+            glyph("S", -5, fill ?? Theme.sun, u, border)
+            glyph("n", 3, fill ?? Theme.sun, u, border)
+            glyph("a", -3, fill ?? Theme.sun, u, border)
+            glyph("p", 3, fill ?? Theme.sun, u, border)
+            glyph("!", 8, fill ?? Theme.sun, u, border)
         }
-        .background(RoundedRectangle(cornerRadius: 4 * scale).fill(Color.white).shadow(color: .black.opacity(0.15), radius: 4 * scale, y: 4 * scale))
-        .overlay(alignment: .top) {
-            Rectangle().fill(Color(red: 1, green: 0.98, blue: 0.9).opacity(0.8))
-                .frame(width: 30 * scale, height: 18 * scale).rotationEffect(.degrees(-8)).offset(y: -10 * scale)
+        .fixedSize()
+    }
+
+    private func glyph(_ s: String, _ tilt: Double, _ color: Color, _ u: CGFloat, _ border: CGFloat) -> some View {
+        let text = Text(s).font(Theme.font(230 * u, .black)).foregroundColor(color)
+        return ZStack {
+            // The border is the letter itself, repeated around a circle, so its corners come out round.
+            if border > 0 {
+                ForEach(0..<16, id: \.self) { k in
+                    let a = Double(k) / 16 * 2 * Double.pi
+                    text.offset(x: CGFloat(cos(a)) * border * u, y: CGFloat(sin(a)) * border * u)
+                }
+            }
+            text
         }
         .rotationEffect(.degrees(tilt))
-        .allowsHitTesting(false)
     }
-}
 
-/// The big yellow START button with a "Press to play" tag.
-struct StartButton: View {
-    let scale: CGFloat
-    let time: Double
-    let action: () -> Void
-    private let ink = Color(red: 0.23, green: 0.18, blue: 0.29)
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 18 * scale) {
-                Text("START")
-                    .font(Theme.font(82 * scale, .black)).foregroundStyle(.white)
-                    .outlined(ink, width: 4.5 * scale)
-                Snappy(size: 70 * scale, mood: .happy, time: time)
-            }
-            .frame(width: 420 * scale, height: 160 * scale)
-            .background(
-                ZStack {
-                    RoundedRectangle(cornerRadius: 40 * scale).fill(Color(red: 0.9, green: 0.65, blue: 0.12)).offset(y: 10 * scale)
-                    RoundedRectangle(cornerRadius: 40 * scale).fill(Color(red: 1, green: 0.79, blue: 0.24))
-                        .overlay(RoundedRectangle(cornerRadius: 40 * scale).stroke(Color.white, lineWidth: 7 * scale))
-                    RoundedRectangle(cornerRadius: 28 * scale).fill(Color.white.opacity(0.25))
-                        .frame(height: 60 * scale).padding(.horizontal, 20 * scale)
-                        .frame(maxHeight: .infinity, alignment: .top).padding(.top, 16 * scale)
-                }
-            )
-            .overlay(alignment: .top) {
-                Text("PRESS TO PLAY")
-                    .font(Theme.font(20 * scale, .black)).foregroundStyle(ink)
-                    .padding(.horizontal, 20 * scale).padding(.vertical, 6 * scale)
-                    .background(Capsule().fill(Color.white).overlay(Capsule().stroke(ink, lineWidth: 4 * scale)))
-                    .offset(y: -24 * scale)
-            }
-            // A gentle pulse that peaks at full size, so the big text never scales above 1.
-            .scaleEffect(0.975 + 0.025 * CGFloat(sin(time * 3)))
+    private func lens(_ u: CGFloat) -> some View {
+        ZStack {
+            Circle().fill(Theme.red)
+            LensDot(size: 112 * u)
         }
-        .buttonStyle(.plain)
-    }
-}
-
-struct GalleryButton: View {
-    let scale: CGFloat
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            VStack(spacing: 4 * scale) {
-                Snappy(size: 44 * scale, mood: .happy)
-                Text("GALLERY")
-                    .font(Theme.font(17 * scale, .black)).foregroundStyle(.white)
-                    .outlined(Color(red: 0.23, green: 0.18, blue: 0.29), width: 2 * scale)
-            }
-            .frame(width: 116 * scale, height: 90 * scale)
-            .background(
-                ZStack {
-                    RoundedRectangle(cornerRadius: 20 * scale).fill(Color(red: 0.9, green: 0.65, blue: 0.12)).offset(y: 5 * scale)
-                    RoundedRectangle(cornerRadius: 20 * scale).fill(Color(red: 1, green: 0.83, blue: 0.36))
-                        .overlay(RoundedRectangle(cornerRadius: 20 * scale).stroke(Color.white, lineWidth: 5 * scale))
-                }
-            )
-        }
-        .buttonStyle(.plain)
     }
 }
 
@@ -1357,25 +986,3 @@ struct ProfileBubble: View {
     }
 }
 
-/// Faint board-game dots behind the menu.
-struct BoardDots: View {
-    var body: some View {
-        Canvas { ctx, sz in
-            let step: CGFloat = max(24, sz.width / 22)
-            var y: CGFloat = step / 2
-            var row = 0
-            while y < sz.height {
-                var x: CGFloat = row % 2 == 0 ? step / 2 : step
-                while x < sz.width {
-                    let r = step * 0.12
-                    ctx.fill(Path(ellipseIn: CGRect(x: x - r, y: y - r, width: 2 * r, height: 2 * r)), with: .color(.white))
-                    x += step
-                }
-                y += step * 0.866
-                row += 1
-            }
-        }
-    }
-}
-
-// The how-to-play screen before each game (ModeIntroCard) is in HowToPlay.swift.
