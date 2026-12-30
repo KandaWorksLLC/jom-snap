@@ -601,6 +601,7 @@ final class GameEngine: ObservableObject {
         faceTooClose = false
         refindLooks = [:]
         strangeLooks = [:]
+        placedAt = [:]
         lockCount += 1
         players = list
         // The first sharp outline loads its model, which is slow: get that over with before the first snapshot.
@@ -869,6 +870,10 @@ final class GameEngine: ObservableObject {
             DispatchQueue.main.async {
                 self.identityBusy = false
                 guard lock == self.lockCount else { return }
+                // Someone the host just placed by hand stays put.
+                let byHand = Set(self.placedAt.filter { CACurrentMediaTime() - $0.value < 60 }.keys)
+                let swaps = swaps.filter { !byHand.contains($0.0) && !byHand.contains($0.1) }
+                let strange = Set(strange).subtracting(byHand)
                 let swapped = Set(swaps.flatMap { [$0.0, $0.1] })
                 if canSwap { for (a, b) in swaps { self.tracker.swap(a, b) } }
                 for id in own where !swapped.contains(id) { self.tracker.confirm(id) }
@@ -1139,6 +1144,65 @@ final class GameEngine: ObservableObject {
                 refindLooks[look.player] = (at: center, time: now)
             }
         }
+    }
+
+    // MARK: - Fixing a player by hand
+    //
+    // The last resort when clothes and faces don't bring a player back, or the game has the wrong person: the host
+    // taps the right body in a still picture on the phone (`UI/FixPlayer.swift`). Nothing changes on the TV.
+
+    /// A still from the camera with everyone in it, to point at.
+    struct WhoStill {
+        struct Body: Identifiable {
+            /// The number of the track following this body.
+            let id: Int
+            /// Around the body, in the picture (0...1).
+            let box: CGRect
+            /// The player the game thinks this is, if any.
+            let player: Int?
+        }
+        let image: CGImage
+        let bodies: [Body]
+    }
+
+    /// When the host last placed a player by hand. For a minute after, faces don't overrule it.
+    private var placedAt: [Int: Double] = [:]
+
+    func whoStill() -> WhoStill? {
+        guard playersLocked, let image = liveFrame else { return nil }
+        let ids = Set(players.map(\.id))
+        var bodies: [WhoStill.Body] = []
+        for t in Array(tracker.tracks.values) + Array(tracker.others.values) where t.lastFrame == tracker.frame {
+            guard let box = Self.bodyBox(t.pose) else { continue }
+            bodies.append(.init(id: t.id, box: box, player: ids.contains(t.id) ? t.id : nil))
+        }
+        // The biggest first, so a small child in front of a grown-up is drawn, and tapped, on top.
+        bodies.sort { $0.box.width * $0.box.height > $1.box.width * $1.box.height }
+        return WhoStill(image: image, bodies: bodies)
+    }
+
+    /// Puts a player on the body the host tapped. False: that person has left the picture since it was taken.
+    func place(player id: Int, on body: WhoStill.Body) -> Bool {
+        guard playersLocked, players.contains(where: { $0.id == id }), tracker.place(id, on: body.id) else { return false }
+        let now = CACurrentMediaTime()
+        for i in [id, body.id] where players.contains(where: { $0.id == i }) {
+            placedAt[i] = now
+            strangeLooks[i] = 0
+            refindLooks[i] = nil
+        }
+        Diagnostics.log("Player \(id + 1) placed by hand")
+        SoundFX.shared.good()
+        return true
+    }
+
+    private static func bodyBox(_ pose: Pose) -> CGRect? {
+        let xs = pose.points.values.map(\.x), ys = pose.points.values.map(\.y)
+        guard pose.points.count >= 5, let x0 = xs.min(), let x1 = xs.max(), let y0 = ys.min(), let y1 = ys.max() else { return nil }
+        // The joints stop at the eyes and wrists, so leave room for the hair and hands.
+        let pad = max(0.015, (y1 - y0) * 0.12)
+        let box = CGRect(x: x0 - pad * 0.6, y: y0 - pad, width: x1 - x0 + pad * 1.2, height: y1 - y0 + pad * 1.5)
+        let seen = box.intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
+        return seen.isNull || seen.isEmpty ? nil : seen
     }
 
     // MARK: - Game picker on the staging screen
