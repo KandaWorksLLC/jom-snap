@@ -108,10 +108,13 @@ extension ModeKind {
             return [HowToPanel(picture: .art(pal), mark: .grab, caption: "Bop the pals", points: "+1"),
                     HowToPanel(picture: .art(PalLook.gold), mark: .grab, caption: "Gold coin", points: "+3"),
                     third]
-        case .rocketPump:
-            return [HowToPanel(picture: .symbol("arrow.up.arrow.down.circle.fill", blue), caption: "Pump your arms"),
-                    HowToPanel(picture: .symbol("fuelpump.fill", green), caption: "Stop in the green", points: "+10"),
-                    HowToPanel(picture: .art(RocketPumpMode.rockets[w]), caption: "Lift off!")]
+        case .tugOfWar:
+            let third = stage >= 2
+                ? HowToPanel(picture: .symbol("arrow.down.circle.fill", green), caption: "DOWN! Crouch low")
+                : HowToPanel(picture: .symbol("person.2.fill", green), caption: "Pull together!", points: "+2")
+            return [HowToPanel(picture: .symbol("circle.circle.fill", blue), caption: "Wait for the ring"),
+                    HowToPanel(picture: .symbol("arrow.left.and.right.circle.fill", blue), caption: "Pull to your side!", points: "+6"),
+                    third]
         }
     }
 }

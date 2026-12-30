@@ -77,9 +77,6 @@
  {"model": "kenney/platformer/character-oozi.glb", "out": "out/WatcherAstroBack.png", "size": 1600, "yaw": 180, "pitch": 6},
  {"model": "kenney/mini-characters/character-female-b.glb", "out": "out/KidA.png", "size": 1600, "yaw": 55, "pitch": 8, "anim": "holding-both", "t": 0.3},
  {"model": "kenney/mini-characters/character-male-a.glb", "out": "out/KidB.png", "size": 1600, "yaw": -55, "pitch": 8, "anim": "holding-both", "t": 0.3},
- {"parts": [{"url": "kenney/space/rocket_baseA.glb"}, {"url": "kenney/space/rocket_fuelA.glb", "stack": true}, {"url": "kenney/space/rocket_sidesA.glb", "stack": true}, {"url": "kenney/space/rocket_topA.glb", "stack": true}], "out": "out/RocketA.png", "size": 1600, "yaw": -20, "pitch": 10},
- {"parts": [{"url": "kenney/space/rocket_baseB.glb"}, {"url": "kenney/space/rocket_fuelB.glb", "stack": true}, {"url": "kenney/space/rocket_fuelB.glb", "stack": true}, {"url": "kenney/space/rocket_topB.glb", "stack": true}], "out": "out/RocketB.png", "size": 1600, "yaw": -20, "pitch": 10},
  {"parts": [{"url": "kenney/minigolf/ball-red.glb", "pos": [-0.06, 0, 0]}, {"url": "kenney/minigolf/ball-blue.glb", "pos": [0.06, 0.03, -0.04]}, {"url": "kenney/minigolf/ball-green.glb", "pos": [0, 0.09, 0.03]}], "out": "out/TileSave.png", "size": 1100, "yaw": -20, "pitch": 12},
- {"parts": [{"url": "kenney/minigolf/hole-round.glb"}, {"url": "kenney/cube-pets/animal-monkey.glb", "pos": [0, -0.1, 0], "scale": 0.6}], "out": "out/TilePals.png", "size": 1100, "yaw": -20, "pitch": 22},
- {"parts": [{"url": "kenney/space/rocket_baseA.glb"}, {"url": "kenney/space/rocket_fuelA.glb", "stack": true}, {"url": "kenney/space/rocket_sidesA.glb", "stack": true}, {"url": "kenney/space/rocket_topA.glb", "stack": true}], "out": "out/TileRocket.png", "size": 1100, "yaw": -28, "pitch": 16}
+ {"parts": [{"url": "kenney/minigolf/hole-round.glb"}, {"url": "kenney/cube-pets/animal-monkey.glb", "pos": [0, -0.1, 0], "scale": 0.6}], "out": "out/TilePals.png", "size": 1100, "yaw": -20, "pitch": 22}
 ]

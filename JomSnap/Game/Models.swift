@@ -54,6 +54,8 @@ struct Pose {
     let bounds: CGRect
     /// Estimated full body height in normalized screen units.
     let height: CGFloat
+    /// What this person wears, read from the same camera frame (nil when their chest isn't in view).
+    var clothes: ClothesPrint?
 
     init(points: [Joint: CGPoint]) {
         self.points = points
@@ -221,6 +223,9 @@ struct GameSettings: Codable, Equatable {
     var mirrorView = true
     /// -1 = automatic, otherwise a fixed rotation in degrees (0, 90, 180, 270).
     var cameraRotation = -1
+    /// Players appear inside the game's world instead of their own room (Kelvin, 2026-12-30: "Make the game world a
+    /// setting so I can switch"). Costs extra camera work, so the cutout is only made while this is on.
+    var gameWorld = false
     /// Phone on a table, game on the phone's own (front) screen, back wide camera, upper-body scoring.
     var tabletop = false
     /// Tabletop only: portrait, landscape, or follow how the phone is held.
@@ -266,6 +271,7 @@ extension GameSettings {
         read(.camera, &camera)
         read(.mirrorView, &mirrorView)
         read(.cameraRotation, &cameraRotation)
+        read(.gameWorld, &gameWorld)
         read(.tabletop, &tabletop)
         read(.tabletopOrientation, &tabletopOrientation)
         read(.announcer, &announcer)
@@ -361,9 +367,8 @@ enum DrawItem {
     case target(center: CGPoint, radius: CGFloat, color: Int, solid: Bool)
     /// Pop-Up Pals: a pal in its hole. `rise` 0...1 is how far it is out; state 0 = up, 1 = bopped, 2 = bopped a spiky one.
     case pal(center: CGPoint, radius: CGFloat, sprite: String, rise: Double, state: Int)
-    /// Rocket Pump: a player's rocket and fuel gauge (0...1, the green zone zoneLo...zoneHi). State at the snapshot:
-    /// 0 on the pad, 1 lifting off, 2 overfilled and wobbling.
-    case rocket(center: CGPoint, size: CGFloat, fuel: Double, zoneLo: Double, zoneHi: Double, color: Int, gauge: Bool, state: Int, sprite: String)
+    /// Tug of War: the rope, the teams and the next call.
+    case tug(TugState)
 }
 
 // MARK: - Round results and snapshots
@@ -419,5 +424,9 @@ struct Snapshot: Identifiable {
     let poses: [Int: Pose]
     let results: [Int: RoundResult]
     let title: String
+    /// The line around each player's body in the photo.
+    var outlines: [Int: BodyOutline] = [:]
+    /// The players alone, when the game world is on.
+    var cutout: PlayerCutout?
     let date = Date()
 }

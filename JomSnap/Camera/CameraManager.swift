@@ -270,7 +270,10 @@ final class CameraManager: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             poses = (poseRequest.results ?? []).compactMap { Pose(observation: $0) }
         } catch {}
         poses.sort { $0.height > $1.height }
-        if poses.count > 6 { poses = Array(poses.prefix(6)) }
+        // Everyone counts: this used to keep only the 6 tallest, so grown-ups watching pushed small kids out of
+        // their own game. The limit is only there for a packed hall.
+        if poses.count > 20 { poses = Array(poses.prefix(20)) }
+        readClothes(&poses, from: pixelBuffer)
 
         let ci = CIImage(cvPixelBuffer: pixelBuffer)
         guard let cg = ciContext.createCGImage(ci, from: ci.extent) else { return }
@@ -278,6 +281,25 @@ final class CameraManager: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         frameCount += 1
         let light: Double? = frameCount % 15 == 0 ? Self.luminance(pixelBuffer) : nil
         onFrame?(cg, poses, light)
+    }
+
+    /// Adds what each person wears, read straight from the frame (a couple of hundred pixels per person).
+    private func readClothes(_ poses: inout [Pose], from pb: CVPixelBuffer) {
+        guard !poses.isEmpty else { return }
+        CVPixelBufferLockBaseAddress(pb, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(pb, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(pb) else { return }
+        let w = CVPixelBufferGetWidth(pb), h = CVPixelBufferGetHeight(pb), bpr = CVPixelBufferGetBytesPerRow(pb)
+        guard w > 0, h > 0 else { return }
+        let ptr = base.assumingMemoryBound(to: UInt8.self)
+        let aspect = CGFloat(w) / CGFloat(h)
+        for i in poses.indices {
+            poses[i].clothes = ClothesPrint(pose: poses[i], aspect: aspect) { p in
+                let x = min(w - 1, max(0, Int(p.x * CGFloat(w)))), y = min(h - 1, max(0, Int(p.y * CGFloat(h))))
+                let at = y * bpr + x * 4
+                return (r: Float(ptr[at + 2]) / 255, g: Float(ptr[at + 1]) / 255, b: Float(ptr[at]) / 255)
+            }
+        }
     }
 
     /// Rough average brightness of a BGRA frame, sampled sparsely.

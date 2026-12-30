@@ -5,7 +5,9 @@ enum ModeKind: String, CaseIterable, Identifiable {
     case laserGrid, mirrorMe, paintSplat, hotPotato, rubberBand
     case teamShape, rhythmDodge, bossBattle
     // New in 1.12 (Kelvin, 2026-12-11: "Add a few more full fledged camera based games").
-    case superSave, popUpPals, rocketPump
+    case superSave, popUpPals
+    // 1.14, instead of Rocket Pump (Kelvin, 2026-12-30).
+    case tugOfWar
 
     var id: String { rawValue }
 
@@ -25,7 +27,7 @@ enum ModeKind: String, CaseIterable, Identifiable {
         case .bossBattle: return "Boss Battle"
         case .superSave: return "Super Save"
         case .popUpPals: return "Pop-Up Pals"
-        case .rocketPump: return "Rocket Pump"
+        case .tugOfWar: return "Tug of War"
         }
     }
 
@@ -45,7 +47,7 @@ enum ModeKind: String, CaseIterable, Identifiable {
         case .bossBattle: return "Punch the boss's weak spots, then get out from under the storm clouds!"
         case .superSave: return "Block every ball with your hands. Don't touch the bombs!"
         case .popUpPals: return "Bop the pals when they pop up. Leave the spiky ones!"
-        case .rocketPump: return "Pump your arms to fuel your rocket. Stop in the green zone!"
+        case .tugOfWar: return "Pull the rope to your side on every HEAVE! Crouch on DOWN!"
         }
     }
 
@@ -68,7 +70,7 @@ enum ModeKind: String, CaseIterable, Identifiable {
         case .bossBattle: return "Weak spot +2 (up to 3) · Dodged the lightning +4"
         case .superSave: return "Save +2 (5 shots) · Touched a bomb −2"
         case .popUpPals: return "Bop a pal +1 · Gold coin +3 · Spiky −2 · Up to 10"
-        case .rocketPump: return "In the green zone 10 · Close +3 to +6 · Too much: it wobbles"
+        case .tugOfWar: return "On the beat up to 6 · Win the rope +2 · Low at SNAP! +2"
         }
     }
 
@@ -89,7 +91,7 @@ enum ModeKind: String, CaseIterable, Identifiable {
         case .bossBattle: return "TileBoss"
         case .superSave: return "TileSave"
         case .popUpPals: return "TilePals"
-        case .rocketPump: return "TileRocket"
+        case .tugOfWar: return "PetElephant"
         }
     }
 
@@ -109,7 +111,7 @@ enum ModeKind: String, CaseIterable, Identifiable {
         case .bossBattle: return "bolt.shield.fill"
         case .superSave: return "soccerball"
         case .popUpPals: return "hand.tap.fill"
-        case .rocketPump: return "flame.circle.fill"
+        case .tugOfWar: return "flag.fill"
         }
     }
 
@@ -130,12 +132,12 @@ enum ModeKind: String, CaseIterable, Identifiable {
         case .bossBattle: return [c(0.45, 0.3, 0.85), c(0.15, 0.1, 0.35)]
         case .superSave: return [c(0.3, 0.88, 0.45), c(0.1, 0.5, 0.35)]
         case .popUpPals: return [c(1.0, 0.72, 0.2), c(0.55, 0.82, 0.25)]
-        case .rocketPump: return [c(0.35, 0.62, 1.0), c(0.92, 0.3, 0.45)]
+        case .tugOfWar: return [c(0.35, 0.62, 1.0), c(0.92, 0.3, 0.45)]
         }
     }
 
     /// Shown with a NEW! badge on the game picker.
-    var isNew: Bool { [.superSave, .popUpPals, .rocketPump].contains(self) }
+    var isNew: Bool { [.superSave, .popUpPals, .tugOfWar].contains(self) }
 
     /// Fewest players the mode needs to be fun. Below this it still runs, with a computer stand-in where needed.
     var minPlayers: Int {
@@ -165,7 +167,7 @@ enum ModeKind: String, CaseIterable, Identifiable {
         case .bossBattle: return BossBattleMode()
         case .superSave: return SuperSaveMode()
         case .popUpPals: return PopUpPalsMode()
-        case .rocketPump: return RocketPumpMode()
+        case .tugOfWar: return TugOfWarMode()
         }
     }
 }
@@ -181,7 +183,7 @@ enum MenuTile: Hashable {
 /// right arrows move between pages and wrap around.
 enum MenuPages {
     static let all: [MenuTile] = [.mode(.boxDodge), .mode(.holeInWall), .mode(.statueTag), .mode(.funnyFaces), .party,
-                                  .mode(.superSave), .mode(.popUpPals), .mode(.rocketPump), .mode(.laserGrid), .mode(.mirrorMe),
+                                  .mode(.superSave), .mode(.popUpPals), .mode(.tugOfWar), .mode(.laserGrid), .mode(.mirrorMe),
                                   .mode(.paintSplat), .mode(.hotPotato), .mode(.rubberBand), .mode(.teamShape),
                                   .mode(.rhythmDodge), .mode(.bossBattle)]
 
