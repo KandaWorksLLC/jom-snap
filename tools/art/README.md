@@ -13,7 +13,7 @@ headless with SwiftShader.
   as a single universal PNG imageset.
 - Game art (1.12): `node render.js game-art.json` renders every character and prop the games draw into `out/`
   (pets, fruit, gifts, the graveyard crew, UFOs, items, balls, Statue Tag watchers front and back, the Rubber Band
-  Jump kids, rockets, the three new tiles), then `python3 finish.py out "<Splat Pack>/Double (512px)"
+  Jump kids, the new tiles), then `python3 finish.py out "<Splat Pack>/Double (512px)"
   ../../JomSnap/Resources/Assets.xcassets` trims, squares and saves them as imagesets, and adds the ink ball and
   the paint splats. Kits used: Cube Pets, Food, Holiday, Graveyard, Mini Dungeon, Tower Defense, Platformer,
   Blaster, Minigolf, Mini Characters, Space (meteor and rocket parts only: its characters look dark next to the
