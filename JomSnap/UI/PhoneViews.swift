@@ -19,7 +19,7 @@ struct PhoneRootView: View {
             } else {
                 GameScreenView(engine: engine, isTV: false, boost: engine.settings.tabletop ? 1.25 : 1,
                                onPlayers: { panel = .players }, onGallery: { panel = .gallery })
-                GearButton { panel = engine.phase == .title || engine.phase == .setup ? .settings : .home }
+                GearButton { panel = engine.phase == .title ? .settings : .home }
                     // The scores are at the top while playing, so the button moves to the bottom corner.
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: engine.phase.inRound ? .bottomTrailing : .topTrailing)
                     .padding(.vertical, 14)
@@ -143,7 +143,7 @@ struct RemoteScreen: View {
 // MARK: - Panel pages (our own simple navigation, no iOS navigation bar)
 
 enum PanelPage: Hashable {
-    case home, settings, players, newPlayer, editPlayer(UUID), retake(UUID), gallery, snapshot(UUID)
+    case home, settings, players, newPlayer, editPlayer(UUID), retake(UUID), gallery, snapshot(UUID), fixPlayer(Int)
 }
 
 struct PanelHost: View {
@@ -192,6 +192,7 @@ struct PanelHost: View {
         case .retake: return "New photo"
         case .gallery: return "Snapshots"
         case .snapshot: return "Snapshot"
+        case .fixPlayer: return "Find a player"
         }
     }
 
@@ -205,6 +206,7 @@ struct PanelHost: View {
         case let .retake(id): CapturePanel(engine: engine, retakeID: id, done: pop)
         case .gallery: GalleryPanel(picking: picking, push: push)
         case let .snapshot(id): SnapshotPanel(snapID: id, done: pop)
+        case let .fixPlayer(id): FixPlayerPanel(engine: engine, playerID: id, done: pop)
         }
     }
 }
@@ -677,26 +679,42 @@ struct RemotePanel: View {
 
     private var people: [Player] { [Phase.title, .needsCamera, .identify].contains(engine.phase) ? [] : engine.players }
 
+    /// Tapping a player opens a still picture where the host taps the right person: for a player the game lost, or one
+    /// it follows on the wrong body.
     private var peopleCard: some View {
-        HStack(alignment: .top, spacing: 4) {
-            ForEach(people) { p in
-                let seen = engine.clock - p.lastSeen < 2
-                VStack(spacing: 5) {
-                    BuddyView(slot: p.slot, size: 58, border: false).opacity(seen ? 1 : 0.4)
-                    Text(p.name).font(Theme.font(17, .black)).foregroundStyle(Theme.ink)
-                        .lineLimit(1).minimumScaleFactor(0.6)
-                    Text(seen ? "Seen" : "Missing")
-                        .font(Theme.font(14, .black))
-                        .foregroundStyle(seen ? ScoreboardOverlay.plus : Color.white)
-                        .padding(.horizontal, 11)
-                        .frame(height: 26)
-                        .background(Capsule().fill(seen ? Theme.green.opacity(0.16) : Theme.red))
-                }
-                .frame(maxWidth: .infinity)
+        VStack(spacing: 10) {
+            HStack(alignment: .top, spacing: 4) {
+                ForEach(people) { p in person(p) }
             }
+            Text("Wrong or missing? Tap a player to fix it.")
+                .font(Theme.font(15)).foregroundStyle(Theme.soft)
         }
         .padding(.horizontal, 12).padding(.vertical, 13)
         .panel(radius: 32, depth: 5)
+    }
+
+    private func person(_ p: Player) -> some View {
+        let seen = engine.clock - p.lastSeen < 2
+        return Button {
+            SoundFX.shared.tick()
+            push(.fixPlayer(p.id))
+        } label: {
+            VStack(spacing: 5) {
+                BuddyView(slot: p.slot, size: 58, border: false).opacity(seen ? 1 : 0.4)
+                Text(p.name).font(Theme.font(17, .black)).foregroundStyle(Theme.ink)
+                    .lineLimit(1).minimumScaleFactor(0.6)
+                Text(seen ? "Seen" : "Find")
+                    .font(Theme.font(14, .black))
+                    .foregroundStyle(seen ? ScoreboardOverlay.plus : Color.white)
+                    .padding(.horizontal, 13)
+                    .frame(height: 26)
+                    .background(Capsule().fill(seen ? Theme.green.opacity(0.16) : Theme.red))
+            }
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressButtonStyle())
+        .accessibilityLabel(seen ? "\(p.name), seen. Fix" : "\(p.name), missing. Find")
     }
 
     // MARK: The rest

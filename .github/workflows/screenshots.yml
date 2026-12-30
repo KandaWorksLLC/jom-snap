@@ -107,6 +107,8 @@ jobs:
           shot 21-identify-phone-controls controls YES 10
           # The game picker a few seconds after the player on the right walked out of view.
           shot 22-missing-player-landscape missing NO 12
+          # Finding a lost player by tapping them in a still picture on the phone.
+          shot 48-fix-player-portrait fix YES 12
           shot 03-title-duo-landscape title NO 8 1.42
           shot 04-title-duo-portrait title YES 8 0.704
           shot 05-staging-landscape staging NO 9

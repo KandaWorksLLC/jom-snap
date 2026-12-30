@@ -408,6 +408,35 @@ final class Tracker {
         return true
     }
 
+    /// The host pointed at this player's real body on the phone: that settles it, whatever clothes and faces say.
+    /// `body` is that body's track number. Whoever was on it trades places with the player.
+    /// False when that body isn't in view any more.
+    @discardableResult
+    func place(_ id: Int, on body: Int) -> Bool {
+        guard let t = tracks[id] else { return false }
+        if body >= Self.firstOther {
+            guard let o = others[body], frame - o.lastFrame <= 20 else { return false }
+            if frame - t.lastFrame <= 20 {
+                // The stranger this player was on goes on being watched.
+                others[body]?.follow(t)
+                others[body]?.looks = t.pose.clothes.map { [$0] } ?? []
+            } else {
+                others[body] = nil
+            }
+            tracks[id]?.follow(o)
+            unassigned = others.values.filter { $0.lastFrame == frame && $0.pose.points.count >= 5 }.sorted { $0.size > $1.size }.map(\.pose)
+        } else {
+            guard let o = tracks[body], frame - o.lastFrame <= 20 else { return false }
+            if body != id { swap(id, body) }
+        }
+        for i in Set([id, body]) {
+            guard let now = tracks[i], frame - now.lastFrame <= 20, let c = now.pose.clothes, (now.likeness(now.pose) ?? 0) < 0.65 else { continue }
+            // Their old looks were learned from the wrong person, and would pull them back there.
+            tracks[i]?.looks = [c]
+        }
+        return true
+    }
+
     /// Gives tracks new numbers (old → new) when the players are locked; tracks left out carry on as
     /// spectators, so they can't take over a player's place.
     func renumber(_ map: [Int: Int]) {
