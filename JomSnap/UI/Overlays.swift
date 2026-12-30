@@ -264,7 +264,12 @@ struct ResultsOverlay: View {
 
     /// Where each place is in the podium picture (0...1): the top of the block and the middle of its front. Written
     /// down when the scene is rendered (tools/art/nightmarket/scenes/w_podium.py).
-    private static let spots: [(top: CGPoint, label: CGPoint)] = [(CGPoint(x: 0.4, y: 0.5), CGPoint(x: 0.4, y: 0.66))]
+    private static let spots: [(top: CGPoint, label: CGPoint)] = [
+        (top: CGPoint(x: 0.4023, y: 0.4936), label: CGPoint(x: 0.3981, y: 0.6582)),
+        (top: CGPoint(x: 0.2081, y: 0.5848), label: CGPoint(x: 0.1950, y: 0.7054)),
+        (top: CGPoint(x: 0.5971, y: 0.6411), label: CGPoint(x: 0.6015, y: 0.7347)),
+        (top: CGPoint(x: 0.7906, y: 0.6849), label: CGPoint(x: 0.8043, y: 0.7576)),
+    ]
 
     private var ranked: [Player] { engine.scoreboardOrder.compactMap { id in engine.players.first { $0.id == id } } }
     private var choices: [GameEngine.ResultsChoice] { engine.resultsChoices }

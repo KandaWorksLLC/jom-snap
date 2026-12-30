@@ -202,8 +202,9 @@ def stage(rx=3.9,ry=2.0,y=-.1,c='#ffb765',r='#f4504e',z=.0,h=.11):
 def confetti(n,lo,hi,seed=1,s=.055):
     rr=random.Random(seed);C=['#ff3b30','#ffc21e','#1e9bff','#2fcb6b','#ff6fae','#ffffff']
     for i in range(n):box(mat(C[i%6],.5,e=.15),s,s*.12,s*.62,tuple(rr.uniform(a,b) for a,b in zip(lo,hi)),(rr.random()*360,rr.random()*360,rr.random()*360),bev=.003)
-def market(whl=(1.2,13,4.6),R=3.7,strings=True,z=0):
-    dusk();ground();hills()
+SKIES=dict(dusk=None,night=('#0b0f4a','#2a2a8c','#6a4ac0'),dawn=('#4aa8e8','#ffc2b0','#ffe6a0'))
+def market(whl=(1.2,13,4.6),R=3.7,strings=True,z=0,sk='dusk'):
+    dusk() if not SKIES[sk] else sky(*SKIES[sk],1.0);ground();hills()
     for x,y,r,c,g in((-5.2,3.6,24,'#f23b4e',1),(-2.75,5.0,8,'#12a59a',2),(2.75,5.0,-8,'#ff9d1f',3),(5.2,3.6,-24,'#7a5cf0',4)):stall((x,y,z),r,c,2.2,g)
     if whl:wheel(whl,R,8)
     for x,y,s in((-7.2,6.5,1),(7.4,6.8,2),(-4.2,8.5,3),(5.4,9,4),(-9,9,5)):palm((x,y,0),3.0+s*.12,s)

@@ -145,15 +145,15 @@ struct ModeIntroCard: View {
                     }
                 }
             } else {
-                // The three little stages of the picture, at 408, 960 and 1512 of its 1920.
+                // The three little stages of the picture, at 462, 960 and 1458 of its 1920.
                 let unit = max(size.width / 1920, size.height / 1080)
                 ForEach(panels, id: \.offset) { k, p in
-                    let x = size.width / 2 + CGFloat(k - 1) * 552 * unit
+                    let x = size.width / 2 + CGFloat(k - 1) * 498 * unit
                     // One after another, so eyes follow them in order.
                     Group {
                         HowToPicture(panel: p, side: 400 * unit, time: engine.clock + Double(k))
                             .position(x: x, y: size.height / 2 + 5 * unit)
-                        HowToCaption(panel: p, scale: scale, wide: 340 * scale)
+                        HowToCaption(panel: p, scale: scale, wide: 315 * scale)
                             .position(x: x, y: size.height / 2 + 325 * unit)
                     }
                     .scaleEffect(shown(k) ? 1 : 0.8)

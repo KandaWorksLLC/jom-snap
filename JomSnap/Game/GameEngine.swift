@@ -544,7 +544,7 @@ final class GameEngine: ObservableObject {
         } else {
             // Kept short: upright, the hint card only fits about two lines of 50 letters.
             let who = mainPlayer.map { "\($0.name): " } ?? ""
-            let lead = who + "hold your hand on Let's play! for \(pickHoldText)."
+            let lead = who + "raise your hand, move onto Let's play! and hold for \(pickHoldText)."
             let extras = players.filter { seat($0) == .extra }.map(\.name)
             if !extras.isEmpty {
                 newHint = "Only 4 can play: \(Self.joined(extras)) \(extras.count == 1 ? "sits" : "sit") out. " + lead
@@ -642,8 +642,8 @@ final class GameEngine: ObservableObject {
         // Shorter next to the "Can't see" part, so the hint still fits.
         let who = mainPlayer.map { "\($0.name): " } ?? ""
         let pick = missing.isEmpty
-            ? who + "put your hand on a game and hold it there for \(pickHoldText)."
-            : who + "hold your hand on a game for \(pickHoldText)."
+            ? who + "raise your hand, move onto a game and hold for \(pickHoldText)."
+            : who + "hold on a game for \(pickHoldText)."
         let newHint: String
         if lightLevel < 0.14 {
             newHint = "It's too dark. Turn on a light, and face a window rather than standing against one."
@@ -1144,7 +1144,8 @@ final class GameEngine: ObservableObject {
 
     // MARK: - Game picker on the staging screen
     //
-    // The main player's real hand is the pointer: wherever it is on screen is what it touches.
+    // The main player's hand moves a pointer (their animal): `reachPoint` turns a comfortable arm's reach into the
+    // whole screen.
     // Holding it on a tile or an arrow for `pickHold` seconds (a setting, 3 to start with) picks it.
 
     @Published private(set) var menuCursor: CGPoint?
@@ -1348,7 +1349,7 @@ final class GameEngine: ObservableObject {
 
     // MARK: - What's next, on the results screen
     //
-    // Like the staging screen: the camera is live, and the main player's hand picks from tiles along the top.
+    // Like the staging screen: the camera is live, and the main player's hand picks from buttons along the bottom.
 
     enum ResultsChoice: Hashable { case nextStage, playAgain, pickGame, finish }
 
@@ -1362,9 +1363,9 @@ final class GameEngine: ObservableObject {
 
     private func updateResults(_ now: Double) {
         if let main = mainPlayer {
-            setHint("\(main.name): put your hand on a choice and hold it there for \(pickHoldText).")
+            setHint("\(main.name): raise your hand, move onto a choice and hold for \(pickHoldText).")
         } else {
-            setHint("Put your hand on a choice and hold it there for \(pickHoldText).")
+            setHint("Raise your hand, move onto a choice and hold for \(pickHoldText).")
         }
         // A short wait first, so arms raised in celebration don't pick anything while the winner is announced.
         guard elapsed > 2.5 else { return }
@@ -1995,13 +1996,15 @@ extension GameEngine {
         }
         let image = Self.demoRoom(size)
         let xs: [CGFloat] = portrait ? [0.22, 0.5, 0.78] : [0.25, 0.5, 0.75]
-        // Who's playing: on Let's play!. Staging: on the middle game. Results: on Play again (the first tile).
-        let target: CGPoint
+        // Where the main player's hand points on the screen. Who's playing: Let's play!. Staging: the middle game.
+        // Results: the first choice.
+        let spot: CGRect
         switch phase {
-        case .identify: target = portrait ? CGPoint(x: 0.5, y: 0.19) : CGPoint(x: 0.5, y: 0.27)
-        case .results: target = portrait ? CGPoint(x: 0.33, y: 0.18) : CGPoint(x: 0.35, y: 0.27)
-        default: target = portrait ? CGPoint(x: 0.66, y: 0.18) : CGPoint(x: 0.5, y: 0.27)
+        case .identify: spot = IdentifyLayout.goRect(portrait: portrait)
+        case .results: spot = ResultsLayout.rect(0, count: 4, portrait: portrait)
+        default: spot = MenuLayout.rect(2, count: portrait ? 6 : 5, portrait: portrait)
         }
+        let target = Self.demoHand(x: xs[1], portrait: portrait, at: CGPoint(x: spot.midX, y: spot.midY))
         // Never long enough to pick it.
         let onTile = time.truncatingRemainder(dividingBy: 4.0) < pickHold * 0.8
         var poses: [Pose] = []
@@ -2174,6 +2177,14 @@ extension GameEngine {
         let c = img.cgImage!
         roomCache[size.width] = c
         return c
+    }
+
+    /// Where the hand has to be for `reachPoint` to land on a spot of the screen (the same sums, backwards).
+    private static func demoHand(x: CGFloat, portrait: Bool, at spot: CGPoint) -> CGPoint {
+        let body = demoPose(x: x, portrait: portrait, point: nil)
+        guard let s = body.shoulderMid else { return spot }
+        let h = max(0.12, body.height), a: CGFloat = portrait ? 720.0 / 1280 : 1280.0 / 720
+        return CGPoint(x: s.x + ((spot.x - 0.5) * 0.6 + 0.1) * h / a, y: s.y - 0.3 * h + spot.y * 0.5 * h)
     }
 
     /// An upper-body pose in camera-picture units. With `point`, the main hand reaches to that spot.

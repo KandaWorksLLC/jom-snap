@@ -250,9 +250,11 @@ struct GameCanvas: View {
 
     /// Where a player's points float: above their head, kept on screen.
     private func revealPoint(_ head: CGPoint, rise: CGFloat) -> CGPoint {
-        let x = head.x * world.width
-        let y = max(60 * scale, head.y * world.height - 90 * scale) - rise
-        return CGPoint(x: x, y: y)
+        let v = visibleWorld
+        let left = v.minX * world.width + 90 * scale, right = max(left, v.maxX * world.width - 90 * scale)
+        // Below the score chips, which stay at the top.
+        let top = v.minY * world.height + (portrait ? 270 : 160) * scale
+        return CGPoint(x: min(max(head.x * world.width, left), right), y: max(top, head.y * world.height - 90 * scale - rise))
     }
 
     // MARK: HUD
