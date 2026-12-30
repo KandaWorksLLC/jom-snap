@@ -171,6 +171,18 @@ jobs:
           hshot 57-points-dodge boxDodge 4 32 -JomSnapDemoHold scoreboard
           hshot 58-points-boss bossBattle 8 32 -JomSnapDemoHold scoreboard
           hshot 59-points-statue statueTag 3 40 -JomSnapDemoHold scoreboard
+          # Five people watching, one walking in front of the players: outlines and tracking in a crowd. The game's
+          # log says how often each player was on the right body ("Crowd demo").
+          xcrun simctl terminate "$SIM" "$BID" 2>/dev/null || true
+          xcrun simctl launch "$SIM" "$BID" -JomSnapDemo game -JomSnapDemoPortrait NO -JomSnapDemoAspect 0 \
+            -JomSnapDemoMode boxDodge -JomSnapDemoStage 2 -JomSnapDemoRound 0 -JomSnapDemoCrowd YES -JomSnapDemoFreeze 0.4
+          sleep 24
+          for k in a b c d e f; do
+            xcrun simctl io "$SIM" screenshot "shots/61-crowd-$k.png" && sips -r 270 "shots/61-crowd-$k.png" >/dev/null
+            sleep 1.3
+          done
+          hshot 62-crowd-snap boxDodge 2 26 -JomSnapDemoCrowd YES -JomSnapDemoHold snap -JomSnapDemoSnapAt 0.9
+          sleep 8
           # Statue Tag played on (two watchers): pictures a few seconds apart, dancing, a watcher turning, a freeze.
           xcrun simctl terminate "$SIM" "$BID" 2>/dev/null || true
           xcrun simctl launch "$SIM" "$BID" -JomSnapDemo game -JomSnapDemoPortrait NO -JomSnapDemoAspect 0 \
@@ -180,7 +192,10 @@ jobs:
             xcrun simctl io "$SIM" screenshot "shots/60-statue-$k.png" && sips -r 270 "shots/60-statue-$k.png" >/dev/null
             sleep 1.5
           done
-          if [ "$QUICK" = "true" ]; then ls -la shots; exit 0; fi
+          if [ "$QUICK" = "true" ]; then
+            DATA=$(xcrun simctl get_app_container "$SIM" "$BID" data) && mkdir -p shots/logs && cp -R "$DATA/Documents/Logs/." shots/logs/ || true
+            ls -la shots; exit 0
+          fi
           # Crash on purpose, then reopen Settings: the game's own log should hold the crash and its date.
           xcrun simctl terminate "$SIM" "$BID" 2>/dev/null || true
           xcrun simctl launch "$SIM" "$BID" -JomSnapDemo crashtest -JomSnapDemoPortrait NO -JomSnapDemoAspect 0

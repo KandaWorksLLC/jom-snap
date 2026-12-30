@@ -54,6 +54,8 @@ struct Pose {
     let bounds: CGRect
     /// Estimated full body height in normalized screen units.
     let height: CGFloat
+    /// What this person wears, read from the same camera frame (nil when their chest isn't in view).
+    var clothes: ClothesPrint?
 
     init(points: [Joint: CGPoint]) {
         self.points = points
@@ -419,5 +421,7 @@ struct Snapshot: Identifiable {
     let poses: [Int: Pose]
     let results: [Int: RoundResult]
     let title: String
+    /// The line around each player's body in the photo.
+    var outlines: [Int: BodyOutline] = [:]
     let date = Date()
 }

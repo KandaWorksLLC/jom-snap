@@ -151,10 +151,27 @@ enum IdentityCheck {
         }
         return out
     }
+
+    /// A clear face less like its player than this is somebody else (different people score under 0.35, and a
+    /// small or blurry face of the right person can dip, so the bar is well below that).
+    static let stranger: Float = 0.2
+
+    /// Slots whose face is surely their own player, and slots whose face belongs to nobody we know there.
+    static func verdicts(faces: [Int: [Float]], refs: [Int: [[Float]]]) -> (own: Set<Int>, strange: Set<Int>) {
+        var own = Set<Int>(), strange = Set<Int>()
+        for (slot, sig) in faces {
+            guard let mine = refs[slot], !mine.isEmpty else { continue }
+            let best = mine.map { FaceRecognizer.similarity(sig, $0) }.max() ?? -1
+            if best >= ProfileStore.sureThreshold { own.insert(slot) }
+            if best < stranger { strange.insert(slot) }
+        }
+        return (own, strange)
+    }
 }
 
-/// Finds missing players again. Once the players are locked, a player the body tracker has lost only comes
-/// back when their face is seen on a body nobody is following (Kelvin: no unknown players, ever).
+/// Finds missing players again by face. A player the body tracker has lost comes back when their face is seen
+/// on a body nobody is following, or their clothes are (`Tracker.refindByClothes`): never by guessing from
+/// position, so no stranger ever plays (Kelvin: no unknown players).
 enum RefindCheck {
     /// A single look this sure is enough. Below it, two looks in a row must agree (see `GameEngine.refind`).
     static var sure: Float { ProfileStore.sureThreshold }
@@ -163,10 +180,14 @@ enum RefindCheck {
     /// How far ahead of every other player the missing player must be, so a face that could be someone
     /// already playing (Vision sometimes sees one person as two bodies) never counts.
     static let margin: Float = 0.12
+    /// With clothes this alike, a face only half recognized (small, far back) is enough.
+    static let dressed: Float = 0.75
+    static let leastDressed: Float = 0.35
 
     /// Body → (missing player, similarity). `faces`: the face signature found on each unfollowed body.
     /// `refs`: every locked player's face signatures (profile plus this session). `missing`: who to look for.
-    static func looks(faces: [Int: [Float]], refs: [Int: [[Float]]], missing: Set<Int>) -> [Int: (player: Int, sim: Float)] {
+    /// `clothes`: how alike each body's clothes are to each missing player's.
+    static func looks(faces: [Int: [Float]], refs: [Int: [[Float]]], missing: Set<Int>, clothes: [Int: [Int: Float]] = [:]) -> [Int: (player: Int, sim: Float)] {
         func score(_ sig: [Float], _ slot: Int) -> Float {
             var best: Float = -1
             for r in refs[slot] ?? [] { best = max(best, FaceRecognizer.similarity(sig, r)) }
@@ -175,7 +196,8 @@ enum RefindCheck {
         var pairs: [(sim: Float, body: Int, player: Int)] = []
         for (body, sig) in faces {
             let ranked = refs.keys.map { (slot: $0, sim: score(sig, $0)) }.sorted { $0.sim > $1.sim }
-            guard let top = ranked.first, missing.contains(top.slot), top.sim >= least else { continue }
+            guard let top = ranked.first, missing.contains(top.slot),
+                  top.sim >= ((clothes[body]?[top.slot] ?? 0) >= dressed ? leastDressed : least) else { continue }
             let second: Float = ranked.count > 1 ? ranked[1].sim : -1
             guard top.sim - second >= margin else { continue }
             pairs.append((top.sim, body, top.slot))

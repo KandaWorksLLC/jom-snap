@@ -166,27 +166,36 @@ struct GameCanvas: View {
         let pose: Pose
         let color: Color
         let width: CGFloat
+        /// The line around the body, when there is a recent one. The skeleton then steps back.
+        var outline: [[CGPoint]] = []
         var good: [CGPoint] = []
         var hit: [CGPoint] = []
     }
 
-    /// The skeletons to draw right now.
+    /// The newest outline, moved along with the body. Dropped when it's too far off to be this body.
+    private static func outline(_ engine: GameEngine, _ id: Int, _ pose: Pose) -> [[CGPoint]] {
+        guard let o = engine.outlines[id],
+              hypot(o.center.x - pose.center.x, o.center.y - pose.center.y) < pose.height * 0.2 else { return [] }
+        return o.shifted(to: pose.center)
+    }
+
+    /// The skeletons and outlines to draw right now.
     private static func bones(_ engine: GameEngine) -> [Bones] {
         switch engine.phase {
         case .identify:
             // Saved players in their colors; anyone not (yet) recognized in plain white.
             return engine.players.compactMap { p in
-                p.pose.map { Bones(pose: $0, color: p.profileID != nil ? p.color : Color.white.opacity(0.6), width: 3) }
+                p.pose.map { Bones(pose: $0, color: p.profileID != nil ? p.color : Color.white.opacity(0.6), width: 3, outline: outline(engine, p.id, $0)) }
             }
         case .setup, .results:
-            return engine.players.compactMap { p in p.pose.map { Bones(pose: $0, color: p.color, width: 3) } }
+            return engine.players.compactMap { p in p.pose.map { Bones(pose: $0, color: p.color, width: 3, outline: outline(engine, p.id, $0)) } }
         case .telegraph, .live:
-            return engine.activePlayers.compactMap { p in p.pose.map { Bones(pose: $0, color: p.color, width: 4) } }
+            return engine.activePlayers.compactMap { p in p.pose.map { Bones(pose: $0, color: p.color, width: 4, outline: outline(engine, p.id, $0)) } }
         case .snapshot, .reveal:
             guard let snap = engine.snapshot else { return [] }
             return snap.poses.map { e in
                 let r = snap.results[e.key]
-                return Bones(pose: e.value, color: PlayerPalette.color(e.key), width: 3,
+                return Bones(pose: e.value, color: PlayerPalette.color(e.key), width: 3, outline: snap.outlines[e.key]?.loops ?? [],
                              good: r?.goodPoints ?? [], hit: r?.hitPoints ?? [])
             }
         default:
@@ -204,7 +213,15 @@ struct GameCanvas: View {
             let list = Self.bones(engine)
             Canvas { ctx, sz in
                 for b in list {
-                    SceneDrawer.drawSkeleton(b.pose, color: b.color, lineWidth: b.width, in: &ctx, size: sz)
+                    if b.outline.isEmpty {
+                        SceneDrawer.drawSkeleton(b.pose, color: b.color, lineWidth: b.width, in: &ctx, size: sz)
+                    } else {
+                        ctx.drawLayer { layer in
+                            layer.opacity = 0.4
+                            SceneDrawer.drawSkeleton(b.pose, color: b.color, lineWidth: b.width * 0.75, in: &layer, size: sz)
+                        }
+                        SceneDrawer.drawOutline(b.outline, color: b.color, lineWidth: max(3, sz.height / 170), in: &ctx, size: sz)
+                    }
                     SceneDrawer.drawGlows(b.good, color: .green, radius: 9, in: &ctx, size: sz)
                     SceneDrawer.drawGlows(b.hit, color: .red, radius: 15, in: &ctx, size: sz)
                 }
@@ -386,7 +403,12 @@ struct SnapshotCard: View {
                 ShapesLayer(items: snapshot.items, size: g.size, scale: g.size.height / 720, time: 0, frozen: true)
                 Canvas { ctx, sz in
                     for (id, pose) in snapshot.poses {
-                        SceneDrawer.drawSkeleton(pose, color: PlayerPalette.color(id), lineWidth: max(1.5, sz.height / 240), in: &ctx, size: sz)
+                        let line = snapshot.outlines[id]?.loops ?? []
+                        ctx.drawLayer { layer in
+                            layer.opacity = line.isEmpty ? 1 : 0.4
+                            SceneDrawer.drawSkeleton(pose, color: PlayerPalette.color(id), lineWidth: max(1.5, sz.height / 240), in: &layer, size: sz)
+                        }
+                        SceneDrawer.drawOutline(line, color: PlayerPalette.color(id), lineWidth: max(2, sz.height / 170), in: &ctx, size: sz)
                         if let r = snapshot.results[id] {
                             SceneDrawer.drawGlows(r.goodPoints, color: .green, radius: sz.height / 80, in: &ctx, size: sz)
                             SceneDrawer.drawGlows(r.hitPoints, color: .red, radius: sz.height / 48, in: &ctx, size: sz)
