@@ -1,0 +1,2 @@
+mini();mud((0,-.1,.12),.36,.4)
+make('orang','fwd','hug',True,(-.85,-.1,.11),62,1.15).rotation_euler[1]=math.radians(-20);make('bear','hug','fwd',True,(.85,-.1,.11),-62,1.15).rotation_euler[1]=math.radians(20);rope((-1.6,-.28,.56),(1.6,-.28,.56),.045);tcam(.66)

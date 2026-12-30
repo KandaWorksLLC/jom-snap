@@ -7,6 +7,13 @@ Update this file at the end of every session: what changed, what's unverified, a
 - 1.13.0 is Kelvin's 1.12 playtest batch (below). He said "Build when it's ready" (2026-12-11 18:51 UTC); built and released 2026-12-11 23:46 UTC, IPA link sent. Next: his 1.13 playtest.
 - Not merged to `main` yet: Kelvin merges once he's happy after playing.
 
+## Redesign mockups (2026-12-30, branch `claude/project-thread-i1lxxp`, no Swift changed)
+Kelvin asked for a polished, Nintendo-like redesign, higher quality art, a theme of our choice, and a setting to switch between game world and real world.
+- Theme: a Malaysian night market at dusk, with six animals. Durians are the things players must not touch, with a red and white ring. **Not approved by Kelvin yet.**
+- Mockups: the "Jom Snap! redesign" canvas in the Claude project. Art source: `tools/art/nightmarket/` (our own models, no credits needed). `tools/art/toyworld/` is the first look, made from Kenney models, and is replaced by it.
+- The app side of the setting (`GameSettings.gameWorld`, `GameEngine.cutout`) is on `claude/project-thread-vz9fzj`. Build the new look on top of that branch.
+- Next, once Kelvin likes the look: export the art as PNGs into `Assets.xcassets`, then the screens in SwiftUI, one at a time.
+
 ## On the branch after 1.13.0 (unreleased): Kelvin's crash logs (2026-12-12)
 Kelvin sent the game's log and three iOS reports. Findings:
 - No crash anywhere in the game's log: four runs (1.10.1 on Dec 10 evening, 32 min in TV mode; 1.12.0 on Dec 11 morning, 43 min; 1.13.0 twice on Dec 11 evening, with four folds and unfolds and several turns on Who's playing?). Every run ended with "iOS is closing the app" after going to the background: closed from the app switcher. The 1.10.0 fold crash hasn't come back since 1.10.1's two guards (SoundFX with a stopped engine, capturePhoto with no camera connection); which one fixed it is unknown. Log times are the phone's local time (New York).

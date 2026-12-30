@@ -1,0 +1,11 @@
+
+market((3.6,12,4.0),3.2)
+stage(4.6,1.9,0);mud((0,-.15,.12),.85,.7)
+R=((.16,-.36,.40),)
+make('tiger','fwd','hug',True,(-1.35,-.2,.11),62,1.25,0).rotation_euler[1]=math.radians(-20)
+make('kancil','fwd','hug',True,(-2.5,-.2,.11),62,1.12,0).rotation_euler[1]=math.radians(-20)
+make('bear','hug','fwd',True,(1.35,-.2,.11),-62,1.25,0).rotation_euler[1]=math.radians(20)
+make('hornbill','hug','fwd',True,(2.5,-.2,.11),-62,1.12,0).rotation_euler[1]=math.radians(20)
+rope((-3.2,-.40,.60),(3.2,-.40,.60),.045,0,True,.47)
+crowd(2.2,[-3.4,-2.5,-1.6,-.7,.2,1.1,2.0,2.9,3.8],.25,1.05,1)
+key((0,0,.8),1.1);camera((0,-8.0,1.35),(0,0,.46),27,2.4,(0,-.2,.7))

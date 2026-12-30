@@ -1,0 +1,1 @@
+mini(st=False);make('tiger','down','down',False,(0,1.3,.1),180,2.0);make('tapir','up','wave',False,(-.72,-.4,.11),8,.95,-6);make('kancil','wave','up',False,(.72,-.4,.11),-8,.95,8);tcam(.98,30)
