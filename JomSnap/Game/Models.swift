@@ -363,9 +363,8 @@ enum DrawItem {
     case target(center: CGPoint, radius: CGFloat, color: Int, solid: Bool)
     /// Pop-Up Pals: a pal in its hole. `rise` 0...1 is how far it is out; state 0 = up, 1 = bopped, 2 = bopped a spiky one.
     case pal(center: CGPoint, radius: CGFloat, sprite: String, rise: Double, state: Int)
-    /// Rocket Pump: a player's rocket and fuel gauge (0...1, the green zone zoneLo...zoneHi). State at the snapshot:
-    /// 0 on the pad, 1 lifting off, 2 overfilled and wobbling.
-    case rocket(center: CGPoint, size: CGFloat, fuel: Double, zoneLo: Double, zoneHi: Double, color: Int, gauge: Bool, state: Int, sprite: String)
+    /// Tug of War: the rope, the teams and the next call.
+    case tug(TugState)
 }
 
 // MARK: - Round results and snapshots

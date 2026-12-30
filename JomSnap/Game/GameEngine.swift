@@ -393,7 +393,7 @@ final class GameEngine: ObservableObject {
     /// Each game's background track. Rhythm Dodge has none during play: its beat is the music.
     private static func gameTrack(_ kind: ModeKind) -> Music.Track? {
         switch kind {
-        case .boxDodge, .holeInWall, .hotPotato, .mirrorMe, .rocketPump: return .factory
+        case .boxDodge, .holeInWall, .hotPotato, .mirrorMe, .tugOfWar: return .factory
         case .paintSplat, .teamShape, .funnyFaces, .statueTag, .popUpPals: return .house
         case .laserGrid, .rubberBand, .superSave: return .awake
         case .bossBattle: return .boss
@@ -820,7 +820,7 @@ final class GameEngine: ObservableObject {
     /// mid-round swap would mix those up (Statue Tag would call both players "Wobbly!"), so these games only
     /// fix swaps between rounds. Stopgap until the modes can swap their own per-player state.
     private static let scoresAsItGoes: Set<ModeKind> = [.paintSplat, .rhythmDodge, .bossBattle, .rubberBand, .statueTag,
-                                                         .hotPotato, .mirrorMe, .superSave, .popUpPals, .rocketPump]
+                                                         .hotPotato, .mirrorMe, .superSave, .popUpPals, .tugOfWar]
     private var identityBusy = false
 
     /// Each playing person's face references: their profile's signatures plus faces seen this session.

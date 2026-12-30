@@ -129,7 +129,7 @@ jobs:
             xcrun simctl io "$SIM" screenshot "shots/$1.png" && sips -r 270 "shots/$1.png" >/dev/null
           }
           gshot 23-stages-statue stages statueTag 0 9
-          gshot 24-stages-rocket stages rocketPump 0 9
+          gshot 24-stages-tug stages tugOfWar 0 9
           gshot 25-intro-boss intro bossBattle 8 9
           gshot 26-intro-dodge intro boxDodge 0 9
           gshot 27-intro-statue intro statueTag 3 9
@@ -148,7 +148,7 @@ jobs:
           gshot 41-boss game bossBattle 8 16
           gshot 42-save game superSave 2 16
           gshot 43-pals game popUpPals 4 16
-          gshot 44-rocket game rocketPump 0 16
+          gshot 44-tug game tugOfWar 4 16
           # 1.13: "Joooom... SNAP!" and the points screen. hshot <name> <game> <0-based stage> <seconds> <extra launch arguments>
           # (-JomSnapDemoFreeze holds the live part, -JomSnapDemoHold snap holds the snap moment at -JomSnapDemoSnapAt
           # seconds, -JomSnapDemoHold scoreboard holds the points screen).

@@ -106,8 +106,8 @@ enum StageBook {
                                  "Ice Rink Cup", "Fruit Fight", "Market Mayhem", "Meteor Shower", "Planet Cup"]
         case .popUpPals: return ["Garden", "Flower Bed", "Farm", "Barn", "Jungle",
                                  "Treetops", "Seaside", "Coral Reef", "Moon Base", "Saucer Hive"]
-        case .rocketPump: return ["Launch Pad", "Test Field", "Desert Base", "Canyon Pad", "Ice Moon",
-                                  "Frost Pad", "Volcano Base", "Lava Pad", "Deep Space", "Black Hole"]
+        case .tugOfWar: return ["School Field", "Sports Day", "Farm Yard", "Muddy Barn", "Jungle Camp",
+                                "River Bank", "Snow Field", "Ice Lake", "Moon Base", "Galaxy Cup"]
         }
     }
 
@@ -142,8 +142,8 @@ enum StageBook {
                                  "Wider and faster", "Two at once", "Curve balls", "Trick shots", "Everything at once"]
         case .popUpPals: return ["Slow pals", "Quicker pals", "Two at a time", "Spiky ones: don't bop!", "Faster pals",
                                  "More spiky ones", "Three at a time", "Speedy pals", "Sneaky pals", "Everything at once"]
-        case .rocketPump: return ["Big green zone", "More pumps", "A smaller zone", "Pump harder", "Leaky tanks!",
-                                  "Leakier", "The zone moves!", "A tiny zone", "Blind finish", "Everything at once"]
+        case .tugOfWar: return ["Slow heaves", "A quicker beat", "Get down!", "Stronger rivals", "Super heaves!",
+                                "More super heaves", "Slippery ground!", "Fast and slippery", "Double-time finish", "Everything at once"]
         }
     }
 
@@ -163,7 +163,7 @@ enum StageBook {
         case .bossBattle: return [.haunted, .stone, .monster, .storm, .space]
         case .superSave: return [.park, .beach, .snow, .fruit, .space]
         case .popUpPals: return [.park, .farm, .jungle, .ocean, .space]
-        case .rocketPump: return [.sky, .desert, .ice, .lava, .space]
+        case .tugOfWar: return [.park, .farm, .jungle, .snow, .space]
         }
     }
 
@@ -177,7 +177,7 @@ enum StageBook {
         case .bossBattle: return BossLook.allCases[i].sprite
         case .rhythmDodge: return RhythmDodgeMode.crates[i]
         case .teamShape: return TeamShapeMode.tokens[i]
-        case .rocketPump: return RocketPumpMode.rockets[i]
+        case .tugOfWar: return TugOfWarMode.rivals[i]
         case .superSave: return SaveBall.world(i).sprite
         case .popUpPals: return PalLook.world(i).first?.sprite ?? k.art
         default: return k.art
