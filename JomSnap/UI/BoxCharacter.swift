@@ -216,7 +216,7 @@ struct WatcherView: View {
             let xs: [CGFloat] = one ? [0.5] : (count == 2 ? [0.36, 0.64] : [0.27, 0.5, 0.73])
             let x = vis.minX + vis.width * xs[max(0, min(slot, xs.count - 1))]
             figure(side: side)
-                .position(x: x, y: vis.minY + vis.height * 0.11 + side / 2)
+                .position(x: x, y: vis.minY + vis.height * (one ? 0.11 : 0.15) + side / 2)
             if !card.isEmpty {
                 let wide = vis.width > vis.height
                 MirrorCard(points: card, color: -1, label: label, scale: scale * 0.75)
@@ -243,7 +243,15 @@ struct WatcherView: View {
 
     private func figure(side: CGFloat) -> some View {
         let f = abs(facing)
-        return VStack(spacing: -side * 0.04) {
+        // The word goes on top: under the watcher, the middle player's name tag covered it.
+        return VStack(spacing: 4 * scale) {
+            Text(word)
+                .font(Theme.font((count <= 1 ? 36 : 27) * scale, .black))
+                .foregroundStyle(mood == .uhOh ? Theme.ink : .white)
+                .padding(.horizontal, 20 * scale)
+                .frame(height: (count <= 1 ? 50 : 38) * scale)
+                .panel(color, radius: 25 * scale, depth: 6 * scale)
+                .fixedSize()
             Image(f >= 0.5 ? watcher.front : watcher.back)
                 .resizable()
                 .interpolation(.high)
@@ -252,13 +260,6 @@ struct WatcherView: View {
                 .scaleEffect(x: max(0.08, CGFloat(abs(cos(f * .pi)))), y: 1)
                 .rotationEffect(.degrees(mood == .dance ? 4 * sin(time * 6 + Double(slot)) : 0))
                 .frame(width: side * 1.1, height: side * 1.1)
-            Text(word)
-                .font(Theme.font((count <= 1 ? 36 : 27) * scale, .black))
-                .foregroundStyle(mood == .uhOh ? Theme.ink : .white)
-                .padding(.horizontal, 20 * scale)
-                .frame(height: (count <= 1 ? 50 : 38) * scale)
-                .panel(color, radius: 25 * scale, depth: 6 * scale)
-                .fixedSize()
         }
     }
 }

@@ -82,6 +82,8 @@ final class GameEngine: ObservableObject {
     /// phone is too hot, or nobody is in view).
     private(set) var cutout: PlayerCutout?
     private var cutoutAt: Double = 0
+    /// When the last camera frame was tracked.
+    private var lastTracked: Double = 0
     private let judgeQueue = DispatchQueue(label: "jomsnap.judge", qos: .userInitiated)
     private let faceQueue = DispatchQueue(label: "jomsnap.faces", qos: .utility)
     private var timer: Timer?
@@ -211,6 +213,7 @@ final class GameEngine: ObservableObject {
         // Only "Who's playing?" takes new people (up to 12 at once, so onlookers can't use up the 4 places
         // before the players are found). After that the players are locked.
         let identifying = phase == .identify
+        lastTracked = now
         tracker.update(poses: poses, now: now, allowNew: identifying, maxTracks: identifying ? 12 : 4,
                        aspect: CGFloat(image.width) / CGFloat(max(1, image.height)))
         for id in tracker.takeFoundByClothes() { Diagnostics.log("Player \(id + 1) found again by clothes") }
@@ -271,7 +274,9 @@ final class GameEngine: ObservableObject {
         }
         for i in list.indices {
             if let tr = tracker.tracks[list[i].id] {
-                let fresh = now - tr.lastSeen < 0.5
+                // Measured from the last camera frame, not the clock: when the phone stutters for a moment,
+                // nobody has left, and nobody may lose a round for it (up to 2 s; then the camera has stopped).
+                let fresh = lastTracked - tr.lastSeen < 0.5 && now - tr.lastSeen < 2
                 list[i].pose = fresh ? tr.pose : nil
                 list[i].lastSeen = tr.lastSeen
                 list[i].isAway = now - tr.lastSeen > 10

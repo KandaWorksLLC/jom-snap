@@ -43,9 +43,11 @@ Kelvin asked for a polished, Nintendo-like redesign at the level of a commercial
 - **Pointer**: the hand moves the player's animal, and a comfortable arm's reach covers the whole screen (`GameEngine.reachPoint`), so small children reach the buttons along the bottom. It used to be the hand's real spot in the picture.
 - Rhythm Dodge is out of the pickers and Party mode (Kelvin was happy to remove it); its code is still there.
 - Losing the TV mid-game pauses the game with a card on the phone. The phone's screen dims during rounds.
-- **Checked**: Linux type check and `tools/art/check-names.sh` only.
+- **Checked** (2026-12-31): compiles with Xcode 27.2 and 26.6; every screen and every game looked at in the simulator, in the real room and (five scenes) in the game world, with painted stand-in people. The simulator is slow in the game world (one Mac per share of the pictures).
 - PR 4 (tracking, Tug of War) and PR 5 (snap gallery) are in `main` and in the 1.14.0 build, with the old look. This branch has them too, plus `main`'s version bump. It needs its own version before a release.
-- **Unverified, all of it needs a screen**: nothing has been compiled by Xcode or seen running. First, when GitHub jobs start again: `[compile]`, then `[shots]`, and compare every screen with the mockups (text fit, upright layouts, the how-to pictures on their stages, players on the podium). On Kelvin's phone: how the reach pointer feels, the cutout's edges in the market, heat, and memory with the larger pictures.
+- **Fixed from those screens**: tags and points never cover a face (`badgeY`), the scores and name are pinned to the top, the Dynamic Island is kept clear (`sideCutout`), Tug of War's calls sit low, Statue Tag's word is over the watcher, stars sit beside the winner's name. A stutter at the snap scored everyone "Not seen": freshness is now measured from the last camera frame (`lastTracked` in `syncPlayers`).
+- **Unverified, needs Kelvin's phone**: how the reach pointer feels, the cutout's edges with real people in the market, heat and memory with the game world on, and the TV over AirPlay.
+- **Left as is**: the Statue Tag watcher and the boss stand in front of the middle player's face; the pointer covers part of a button's text while it picks.
 
 ## On the branch after 1.13.0 (unreleased): Kelvin's crash logs (2026-12-12)
 Kelvin sent the game's log and three iOS reports. Findings:

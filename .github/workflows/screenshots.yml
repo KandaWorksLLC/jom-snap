@@ -84,6 +84,7 @@ jobs:
         # A commit message with [quick] skips the crash test, the Dodge & Grab clips, the crowd, Statue Tag in motion and the iPhone Duo's shapes.
         env:
           PART: ${{ matrix.part }}
+          MESSAGE: ${{ github.event.head_commit.message }}
           QUICK: ${{ contains(github.event.head_commit.message, '[quick]') }}
         run: |
           APP=build/Build/Products/Debug-iphonesimulator/JomSnap.app
@@ -100,9 +101,12 @@ jobs:
             command xcrun simctl bootstatus "$SIM" -b || true
             command xcrun simctl "$@" || echo "simctl $1 failed twice"
           }
+          # [only 10 58 74] in the commit message takes just those pictures, to check a few fixes again.
+          ONLY=$(printf '%s' "$MESSAGE" | sed -n 's/.*\[only \([0-9 ]*\)\].*/\1/p' | head -1)
           # Is this picture in this Mac's share?
           wanted() {
             local n=$((10#${1%%-*}))
+            [ -z "$ONLY" ] || [[ " $ONLY " == *" ${1%%-*} "* ]] || return 1
             case $PART in
               screens) [ $n -lt 30 ] || { [ $n -ge 45 ] && [ $n -lt 50 ]; } ;;
               games) [ $n -ge 30 ] && [ $n -lt 37 ] ;;

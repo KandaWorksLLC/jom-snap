@@ -206,7 +206,7 @@ struct ScoreboardOverlay: View {
                 ForEach(Array(lines.enumerated()), id: \.offset) { k, line in
                     // The lines pop in one after another.
                     let shown = engine.elapsed > 0.25 + 0.15 * Double(k)
-                    row(line)
+                    row(line, wraps: lines.count <= 2)
                         .opacity(shown ? 1 : 0)
                         .animation(Theme.bounce, value: shown)
                 }
@@ -235,7 +235,8 @@ struct ScoreboardOverlay: View {
     }
 
     /// One line: a picture of what was touched (or a symbol), what happened, and the points.
-    private func row(_ line: ScoreLine) -> some View {
+    /// A long line may take two rows when the card has room for it.
+    private func row(_ line: ScoreLine, wraps: Bool) -> some View {
         let color: Color = line.points > 0 ? Self.plus : (line.points < 0 ? Self.minus : Theme.soft)
         return HStack(spacing: 6 * scale) {
             if let art = line.art {
@@ -244,7 +245,8 @@ struct ScoreboardOverlay: View {
                 Image(systemName: symbol).font(.system(size: 14 * scale, weight: .black)).foregroundStyle(color)
                     .frame(width: 22 * scale, height: 22 * scale)
             }
-            Text(line.text).foregroundStyle(Theme.soft).lineLimit(1).minimumScaleFactor(0.65)
+            Text(line.text).foregroundStyle(Theme.soft).lineLimit(wraps ? 2 : 1).minimumScaleFactor(wraps ? 0.8 : 0.6)
+                .fixedSize(horizontal: false, vertical: wraps)
             Text(Self.signed(line.points)).foregroundStyle(color).fixedSize()
         }
         .font(Theme.font(17 * scale, .heavy))
@@ -280,7 +282,9 @@ struct ResultsOverlay: View {
             if portrait { stacked } else { podium }
             // Falling confetti, skipped while the phone is warm.
             if engine.heat == 0 { ConfettiView() }
-            VStack(spacing: 12 * scale) {
+            // Beside the headline on a wide screen: under it, the stars covered the winner's picture.
+            let top = portrait ? AnyLayout(VStackLayout(spacing: 12 * scale)) : AnyLayout(HStackLayout(spacing: 16 * scale))
+            top {
                 PillBanner(text: headline, size: 58 * scale)
                 if let stars = engine.lastStars { starRow(stars) }
             }
