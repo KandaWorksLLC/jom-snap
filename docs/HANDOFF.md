@@ -2,9 +2,13 @@
 
 Update this file at the end of every session: what changed, what's unverified, and what's next.
 
+## 1.15.0 (19), 2026-12-31: the night market redesign merged to `main`
+- Kelvin saw the simulator screens and picked "Build 1.15.0" (2026-12-31). What changed and what still needs their phone: "Night market redesign" below. The releases page shows whether the build came out.
+- Next: Kelvin's playtest, first the game world with real people (cut-out edges, heat), the hand pointer and the TV over AirPlay.
+
 ## 1.14.0 (18), 2026-12-31: PRs 4 and 5 merged to `main`
 - Kelvin: "Merge the PRs and build the main". `main` now has the crowd tracking, body outline, Tug of War (PR 4) and the snap gallery (PR 5). The version went up so the build doesn't replace the 1.13.0 release.
-- The night market redesign (`claude/project-thread-i1lxxp`) isn't in 1.14.0; it still says 1.13.0 (17), so bump it past 1.14.0 before releasing it.
+- The night market redesign (`claude/project-thread-i1lxxp`) isn't in 1.14.0; it came with 1.15.0.
 - Checked before the build: the Linux type check only. The build run on `main` and the releases page show whether 1.14.0 came out. Nothing in it has been played on a phone yet.
 
 ## Before 1.14.0 (2026-12-12: 1.13.0 (17) released from branch `claude/v1.7-portrait-new-games`)
@@ -34,8 +38,8 @@ Kelvin after playing 1.13: faces and bodies are lost and points not counted, wor
 - **Unverified (needs Kelvin's phone)**: heat and frame rate with segmentation running beside the pose tracking, how tight the real outline is (the simulator has no segmentation, its outlines come from the skeleton), clothes in dim or colored light, faces at 3 m.
 - **Swift on Linux** (`tools/linux-check/`): Kelvin ran out of GitHub credit (2026-12-30) and asked to compile on Claude's machine. `get-swift.sh` fetches a Linux Swift compiler; `check.sh` type-checks the app against empty stand-ins for Apple's frameworks in seconds. Not a build: no app, no screens, and it can't tell whether an Apple call exists. GitHub's docs say standard Mac machines are free for public repositories, which this one is, so the used-up allowance shouldn't stop this repo's jobs. On 2026-12-30 even a one-line `ubuntu-latest` job stayed queued, so it isn't a shortage of Macs; a hold on the account or a GitHub fault is likelier (not confirmed). Kelvin's billing page (2026-12-30) shows the included compute ($12) and Actions storage (0.5 GB) used up, resetting in 2 days. Screenshot artifacts now expire after 3 days; don't delete stored files without asking Kelvin.
 
-## Night market redesign (2026-12-30, unreleased, branch `claude/project-thread-i1lxxp`, includes the two branches below)
-Kelvin asked for a polished, Nintendo-like redesign at the level of a commercial product like Nex, not tied to the old design, with higher quality art, a theme of our choice, and a setting to switch between game world and real world. After the mockups they picked "Yes, build it" (2026-12-30). **No IPA until Kelvin says so.**
+## Night market redesign (2026-12-30, released in 1.15.0)
+Kelvin asked for a polished, Nintendo-like redesign at the level of a commercial product like Nex, not tied to the old design, with higher quality art, a theme of our choice, and a setting to switch between game world and real world. After the mockups they picked "Yes, build it" (2026-12-30).
 - **Theme**: a Malaysian night market at dusk. Players get an animal and color by slot: blue tapir, red mousedeer, yellow hornbill, green orangutan. The tiger hosts. White panels with a solid lip, one red action color, M PLUS Rounded 1c everywhere (`UI/Theme.swift`).
 - **Art**: all Kenney art is gone. Everything is our own (`tools/art/nightmarket/`), exported at full size. Tiles (`Tile*`) and big game pictures (`Hero*`) share a suffix; worlds and scenes are in `UI/Worlds.swift`.
 - **Screens**: title, Who's playing, game picker (big picture of the game, buttons along the bottom), how to play, playing, snapshot and points, winner podium, and the phone as a remote with the world switch. Mockups: the "Jom Snap! redesign" canvas in the Claude project.
@@ -44,7 +48,7 @@ Kelvin asked for a polished, Nintendo-like redesign at the level of a commercial
 - Rhythm Dodge is out of the pickers and Party mode (Kelvin was happy to remove it); its code is still there.
 - Losing the TV mid-game pauses the game with a card on the phone. The phone's screen dims during rounds.
 - **Checked** (2026-12-31): compiles with Xcode 27.2 and 26.6; every screen and every game looked at in the simulator, in the real room and (five scenes) in the game world, with painted stand-in people. The simulator is slow in the game world (one Mac per share of the pictures).
-- PR 4 (tracking, Tug of War) and PR 5 (snap gallery) are in `main` and in the 1.14.0 build, with the old look. This branch has them too, plus `main`'s version bump. It needs its own version before a release.
+- PR 4 (tracking, Tug of War) and PR 5 (snap gallery) are in `main` and in the 1.14.0 build, with the old look. This branch has them too, plus `main`'s version bump.
 - **Fixed from those screens**: tags and points never cover a face (`badgeY`), the scores and name are pinned to the top, the Dynamic Island is kept clear (`sideCutout`), Tug of War's calls sit low, Statue Tag's word is over the watcher, stars sit beside the winner's name. When the sharp cut-out took over 3 s, everyone scored 0 ("Not seen at the snap"): the round is now scored with the bodies seen at the snap (`.snapshot` in `tick`). A stutter no longer makes players count as missing either (`lastTracked` in `syncPlayers`).
 - **Unverified, needs Kelvin's phone**: how the reach pointer feels, the cutout's edges with real people in the market, heat and memory with the game world on, and the TV over AirPlay.
 - **Left as is**: the Statue Tag watcher and the boss stand in front of the middle player's face; the pointer covers part of a button's text while it picks.
