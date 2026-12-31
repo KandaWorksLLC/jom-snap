@@ -21,6 +21,12 @@ jobs:
     # The xcode27 job below checks that everything compiles with the IPA build's Xcode.
     runs-on: macos-26
     timeout-minutes: 45
+    # Four Macs at once, each with its own share of the pictures: one after another took over half an hour, and the
+    # simulator sometimes hung. A share is a set of picture numbers (see wanted below).
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [screens, games, snaps, world]
     steps:
       - uses: actions/checkout@v4
 
@@ -77,6 +83,7 @@ jobs:
         timeout-minutes: 32
         # A commit message with [quick] skips the crash test, the Dodge & Grab clips, the crowd, Statue Tag in motion and the iPhone Duo's shapes.
         env:
+          PART: ${{ matrix.part }}
           QUICK: ${{ contains(github.event.head_commit.message, '[quick]') }}
         run: |
           APP=build/Build/Products/Debug-iphonesimulator/JomSnap.app
@@ -84,9 +91,20 @@ jobs:
           xcrun simctl install "$SIM" "$APP"
           xcrun simctl privacy "$SIM" grant camera "$BID" || true
           mkdir -p shots
+          # Is this picture in this Mac's share?
+          wanted() {
+            local n=$((10#${1%%-*}))
+            case $PART in
+              screens) [ $n -lt 30 ] || { [ $n -ge 45 ] && [ $n -lt 50 ]; } ;;
+              games) [ $n -ge 30 ] && [ $n -lt 45 ] ;;
+              snaps) [ $n -ge 50 ] && [ $n -lt 70 ] ;;
+              world) [ $n -ge 70 ] ;;
+            esac
+          }
           # shot <name> <scene> <portrait YES|NO> <wait seconds> [screen aspect, width / height]
           # The optional aspect letterboxes the app to another screen shape, e.g. the iPhone Duo's (about 1.42).
           shot() {
+            wanted "$1" || return 0
             xcrun simctl terminate "$SIM" "$BID" 2>/dev/null || true
             xcrun simctl launch "$SIM" "$BID" -JomSnapDemo "$2" -JomSnapDemoPortrait "$3" -JomSnapDemoAspect "${5:-0}"
             sleep "$4"
@@ -96,8 +114,8 @@ jobs:
           }
           # The very first launch adds the sample players, which is slow in the simulator and left the first
           # shot blank, so warm up once and throw that picture away.
-          shot 00-warmup title NO 20
-          rm -f shots/00-warmup.png
+          xcrun simctl launch "$SIM" "$BID" -JomSnapDemo title -JomSnapDemoPortrait NO -JomSnapDemoAspect 0
+          sleep 20
           shot 01-title-landscape title NO 8
           shot 02-title-portrait title YES 8
           # Who's playing?: two saved players found, one person who isn't a saved player.
@@ -128,6 +146,7 @@ jobs:
           # shows its art. The game scene holds round 1 half way through its live part, so the picture is taken mid-play
           # however long the launch takes. gshot <name> <scene> <game> <0-based stage> <seconds to wait>
           gshot() {
+            wanted "$1" || return 0
             xcrun simctl terminate "$SIM" "$BID" 2>/dev/null || true
             xcrun simctl launch "$SIM" "$BID" -JomSnapDemo "$2" -JomSnapDemoPortrait NO -JomSnapDemoAspect 0 \
               -JomSnapDemoMode "$3" -JomSnapDemoStage "$4" -JomSnapDemoRound 0 -JomSnapDemoFreeze 0.5
@@ -158,6 +177,7 @@ jobs:
           # (-JomSnapDemoFreeze holds the live part, -JomSnapDemoHold snap holds the snap moment at -JomSnapDemoSnapAt
           # seconds, -JomSnapDemoHold scoreboard holds the points screen).
           hshot() {
+            wanted "$1" || return 0
             local name=$1 game=$2 stage=$3 wait=$4
             shift 4
             xcrun simctl terminate "$SIM" "$BID" 2>/dev/null || true
@@ -186,6 +206,7 @@ jobs:
             DATA=$(xcrun simctl get_app_container "$SIM" "$BID" data) && mkdir -p shots/logs && cp -R "$DATA/Documents/Logs/." shots/logs/ || true
             ls -la shots; exit 0
           fi
+          if [ $PART = snaps ]; then
           # Five people watching, one walking in front of the players: outlines and tracking in a crowd. The game's
           # log says how often each player was on the right body ("Crowd demo").
           xcrun simctl terminate "$SIM" "$BID" 2>/dev/null || true
@@ -207,6 +228,8 @@ jobs:
             xcrun simctl io "$SIM" screenshot "shots/60-statue-$k.png" && sips -r 270 "shots/60-statue-$k.png" >/dev/null
             sleep 1.5
           done
+          fi
+          if [ $PART = screens ]; then
           # Crash on purpose, then reopen Settings: the game's own log should hold the crash and its date.
           xcrun simctl terminate "$SIM" "$BID" 2>/dev/null || true
           xcrun simctl launch "$SIM" "$BID" -JomSnapDemo crashtest -JomSnapDemoPortrait NO -JomSnapDemoAspect 0
@@ -214,6 +237,8 @@ jobs:
           shot 17-after-crash-test crashlog NO 8
           DATA=$(xcrun simctl get_app_container "$SIM" "$BID" data)
           mkdir -p shots/logs && cp -R "$DATA/Documents/Logs/." shots/logs/ || true
+          fi
+          if [ $PART = games ]; then
           # Dodge & Grab, played the TV way: a screen recording of one round (to show which boxes move and
           # which sit still) with two screenshots taken along the way. clip <name> <0-based round>
           clip() {
@@ -232,6 +257,7 @@ jobs:
           clip 12-dodge-round1 0
           clip 13-dodge-round3 2
           clip 14-dodge-round5 4
+          fi
           ls -la shots
 
       # In the run's own log too, so the result survives a failed upload (storage full).
@@ -242,7 +268,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: screenshots
+          name: screenshots-${{ matrix.part }}
           path: shots/
           # Kelvin's Actions storage is small (0.5 GB) and one run is up to 145 MB.
           retention-days: 3
