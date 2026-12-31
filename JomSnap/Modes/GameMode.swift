@@ -74,7 +74,7 @@ enum ModeKind: String, CaseIterable, Identifiable {
         }
     }
 
-    /// Tile picture: a Kenney 3D model (CC0) rendered to a large transparent PNG.
+    /// Tile picture: a small night market scene for each game (tools/art/nightmarket).
     var art: String {
         switch self {
         case .boxDodge: return "TileDodge"
@@ -91,7 +91,7 @@ enum ModeKind: String, CaseIterable, Identifiable {
         case .bossBattle: return "TileBoss"
         case .superSave: return "TileSave"
         case .popUpPals: return "TilePals"
-        case .tugOfWar: return "PetElephant"
+        case .tugOfWar: return "TileTug"
         }
     }
 
@@ -178,16 +178,15 @@ enum MenuTile: Hashable {
     case party
 }
 
-/// The game picker in pages along the top of the screen, so players stay visible below it: two rows of 5 on a
-/// wide screen, three rows of 2 upright (Kelvin, 2026-12-11: "Put more game tiles per screen"). The left and
-/// right arrows move between pages and wrap around.
+/// The game picker in pages: 5 big tiles in a row on a wide screen, three rows of 2 upright. The left and right
+/// arrows move between pages and wrap around.
 enum MenuPages {
-    static let all: [MenuTile] = [.mode(.boxDodge), .mode(.holeInWall), .mode(.statueTag), .mode(.funnyFaces), .party,
-                                  .mode(.superSave), .mode(.popUpPals), .mode(.tugOfWar), .mode(.laserGrid), .mode(.mirrorMe),
-                                  .mode(.paintSplat), .mode(.hotPotato), .mode(.rubberBand), .mode(.teamShape),
-                                  .mode(.rhythmDodge), .mode(.bossBattle)]
+    /// Rhythm Dodge is gone from the pickers (Kelvin, 2026-12-30: happy to remove it).
+    static let all: [MenuTile] = [.party, .mode(.boxDodge), .mode(.tugOfWar), .mode(.statueTag), .mode(.holeInWall),
+                                  .mode(.laserGrid), .mode(.bossBattle), .mode(.superSave), .mode(.popUpPals), .mode(.hotPotato),
+                                  .mode(.rubberBand), .mode(.mirrorMe), .mode(.teamShape), .mode(.paintSplat), .mode(.funnyFaces)]
 
-    static func perPage(portrait: Bool) -> Int { portrait ? 6 : 10 }
+    static func perPage(portrait: Bool) -> Int { portrait ? 6 : 5 }
 
     static func pageCount(_ total: Int, portrait: Bool) -> Int {
         max(1, (total + perPage(portrait: portrait) - 1) / perPage(portrait: portrait))
@@ -205,26 +204,21 @@ enum MenuPages {
     }
 }
 
-/// Where the staging screen's tiles and arrows sit, in normalized screen coordinates (0...1 of the screen
-/// the players watch). Kelvin wants the picker along the top, so the players stay in view underneath.
+/// Where the picker's tiles and arrows sit, in normalized screen coordinates (0...1 of the screen the players watch):
+/// one row of big tiles along the bottom, two columns when upright. The chosen game's own scene fills the rest. Tiles
+/// touch each other here, so a hand between two of them is always on one; they are drawn with a gap.
 enum MenuLayout {
     static func rect(_ i: Int, count: Int, portrait: Bool = false) -> CGRect {
         let cols = portrait ? 2 : 5
-        let rows = portrait ? 3 : 2
-        let left: CGFloat = portrait ? 0.17 : 0.115, right: CGFloat = 1 - left
-        let top: CGFloat = portrait ? 0.1 : 0.12, bottom: CGFloat = portrait ? 0.52 : 0.585
-        let gapX: CGFloat = portrait ? 0.03 : 0.012, gapY: CGFloat = portrait ? 0.012 : 0.02
-        let w = (right - left - gapX * CGFloat(cols - 1)) / CGFloat(cols)
-        let h = (bottom - top - gapY * CGFloat(rows - 1)) / CGFloat(rows)
+        let left: CGFloat = portrait ? 0.15 : 0.092, right: CGFloat = 1 - left
+        let top: CGFloat = portrait ? 0.5 : 0.62, h: CGFloat = portrait ? 0.15 : 0.36
+        let w = (right - left) / CGFloat(cols)
         // A short last row stays centered.
         let row = i / cols, col = i % cols
         let inRow = max(1, min(cols, count - row * cols))
-        let shift = CGFloat(cols - inRow) * (w + gapX) / 2
-        return CGRect(x: left + shift + CGFloat(col) * (w + gapX), y: top + CGFloat(row) * (h + gapY), width: w, height: h)
+        let shift = CGFloat(cols - inRow) * w / 2
+        return CGRect(x: left + shift + CGFloat(col) * w, y: top + CGFloat(row) * h, width: w, height: h)
     }
-
-    /// How much smaller a tile's contents are drawn than a full-size tile (two rows of tiles instead of one).
-    static func tileScale(portrait: Bool) -> CGFloat { portrait ? 0.56 : 0.46 }
 
     static func tileIndex(at p: CGPoint, count: Int, portrait: Bool = false) -> Int? {
         (0..<count).first { rect($0, count: count, portrait: portrait).contains(p) }
@@ -232,37 +226,30 @@ enum MenuLayout {
 
     /// The left (-1) or right (1) arrow, level with the tiles. A bit larger than it looks, so it's easy to hit.
     static func arrowRect(_ d: Int, portrait: Bool = false) -> CGRect {
-        let w: CGFloat = portrait ? 0.16 : 0.105, h: CGFloat = portrait ? 0.14 : 0.26
-        let cy: CGFloat = portrait ? 0.31 : 0.35
-        let x: CGFloat = d < 0 ? 0.0 : 1 - w
-        return CGRect(x: x, y: cy - h / 2, width: w, height: h)
+        let w: CGFloat = portrait ? 0.15 : 0.092, h: CGFloat = portrait ? 0.2 : 0.36
+        let cy: CGFloat = portrait ? 0.725 : 0.8
+        return CGRect(x: d < 0 ? 0 : 1 - w, y: cy - h / 2, width: w, height: h)
     }
 }
 
-/// Where "Let's play!" sits on "Who's playing?": one big tile at the top middle, where the game tiles go
-/// later, so any player can reach it with a raised hand (normalized screen coordinates, like MenuLayout).
+/// Where "Let's play!" sits on "Who's playing?": bottom right, where the next button always is.
 enum IdentifyLayout {
     static func goRect(portrait: Bool = false) -> CGRect {
-        portrait ? CGRect(x: 0.22, y: 0.1, width: 0.56, height: 0.19)
-                 : CGRect(x: 0.37, y: 0.13, width: 0.26, height: 0.29)
+        portrait ? CGRect(x: 0.2, y: 0.86, width: 0.6, height: 0.11)
+                 : CGRect(x: 0.73, y: 0.79, width: 0.26, height: 0.2)
     }
 }
 
-/// Where the results screen's choices sit: one row along the top, like the game picker used to be.
+/// Where the winner screen's choices sit: one row of buttons along the bottom, two columns when upright.
 enum ResultsLayout {
     static func rect(_ i: Int, count: Int, portrait: Bool = false) -> CGRect {
         let cols = portrait ? 2 : max(1, count)
-        let left: CGFloat = portrait ? 0.17 : 0.12, right: CGFloat = 1 - left
-        let top: CGFloat = portrait ? 0.1 : 0.13, bottom: CGFloat = portrait ? 0.4 : 0.42
-        let rows = portrait ? 2 : 1
-        let gapX: CGFloat = portrait ? 0.03 : 0.015, gapY: CGFloat = 0.015
-        let fullCols = portrait ? 2 : 5
-        let w = (right - left - gapX * CGFloat(fullCols - 1)) / CGFloat(fullCols)
-        let h = (bottom - top - gapY * CGFloat(rows - 1)) / CGFloat(rows)
+        let w: CGFloat = portrait ? 0.46 : min(0.27, 0.96 / CGFloat(cols))
+        let h: CGFloat = portrait ? 0.085 : 0.18
+        let rows = (count + cols - 1) / cols
         let row = i / cols, col = i % cols
         let inRow = max(1, min(cols, count - row * cols))
-        let shift = CGFloat(fullCols - inRow) * (w + gapX) / 2
-        return CGRect(x: left + shift + CGFloat(col) * (w + gapX), y: top + CGFloat(row) * (h + gapY), width: w, height: h)
+        return CGRect(x: 0.5 - CGFloat(inRow) * w / 2 + CGFloat(col) * w, y: 0.985 - CGFloat(rows - row) * h, width: w, height: h)
     }
 
     static func tileIndex(at p: CGPoint, count: Int, portrait: Bool = false) -> Int? {
@@ -373,19 +360,17 @@ func clamp(_ v: CGFloat, _ lo: CGFloat, _ hi: CGFloat) -> CGFloat { min(hi, max(
 
 // MARK: - Dodge & Grab stages
 
-/// The box buddies' looks, one per world: Kenney models (CC0) rendered to PNG, eight of each (Cube Pets, Food,
-/// Holiday, Space and Graveyard kits). They replaced the buddies drawn in code (Kelvin, 2026-12-11: "Use proper
-/// free art assets instead of vector art in all game modes").
+/// What flies at the players in each of Dodge & Grab's worlds: the night market's own pests.
 enum BoxTheme: String, CaseIterable {
-    case jelly, fruit, gift, robot, monster
+    case fruit, spice, toys, storm, ghosts
 
     var sprites: [String] {
         switch self {
-        case .jelly: return ["PetBunny", "PetCat", "PetDog", "PetPig", "PetKoala", "PetPanda", "PetMonkey", "PetElephant"]
-        case .fruit: return ["FoodWatermelon", "FoodPineapple", "FoodApple", "FoodOrange", "FoodBanana", "FoodLemon", "FoodPear", "FoodCoconut"]
-        case .gift: return ["GiftCubeA", "GiftRectA", "GiftRoundA", "GiftCubeB", "GiftRectB", "GiftRoundB", "GiftGingerbread", "GiftSnowman"]
-        case .robot: return ["SpaceUfoA", "SpaceAstro", "SpaceUfoB", "SpaceMeteor", "SpaceUfoC", "SpaceUfoD"]
-        case .monster: return ["SpookyGhost", "SpookySkeleton", "SpookyZombie", "SpookyVampire", "SpookyPumpkin", "SpookyOrc", "SpookyKeeper", "SpookyPumpkinTall"]
+        case .fruit: return ["Durian", "Rambutan", "DurianRed", "Mangosteen"]
+        case .spice: return ["Chili", "Pineapple", "Coconut", "ChiliGreen"]
+        case .toys: return ["Firecracker", "Gasing", "Drum", "Bomb"]
+        case .storm: return ["StormCloud", "Meteor", "Crab", "IceBall"]
+        case .ghosts: return ["GhostPurple", "Ghost", "GhostGreen", "DurianRed"]
         }
     }
 
@@ -404,7 +389,7 @@ enum BoxStage: Int, CaseIterable, Identifiable {
     var id: Int { rawValue }
     var number: Int { rawValue + 1 }
 
-    var theme: BoxTheme { [BoxTheme.jelly, .fruit, .gift, .robot, .monster][rawValue / 2] }
+    var theme: BoxTheme { [BoxTheme.fruit, .spice, .toys, .storm, .ghosts][rawValue / 2] }
 
     /// Box buddies on screen in a round (0-based). Never fewer than 3 (Kelvin, 2026-12-10).
     func boxCount(round r: Int) -> Int {
@@ -687,7 +672,7 @@ final class BoxDodgeMode: GameMode {
                 let art = boxes[k].look.sprite
                 return Judge.Toucher(name: ArtName.of(art), verb: "bonked", art: art)
             }, outOf: 6)
-            if grabbed > 0 { r.lines.append(ScoreLine(Judge.count(grabbed, "Star"), grabbed * 2, art: "ItemStar")) }
+            if grabbed > 0 { r.lines.append(ScoreLine(Judge.count(grabbed, "Star"), grabbed * 2, art: "Star")) }
             r.clean = hit.isEmpty
             if hit.isEmpty {
                 r.note = grabbed == Self.starsPerRound ? "Clean, with both stars!" : (grabbed > 0 ? "Star grabbed! Clean!" : "Clean!")
@@ -716,14 +701,14 @@ final class BoxDodgeMode: GameMode {
 
 // MARK: - Statue Tag
 
-/// Statue Tag's watcher, one per world: a Kenney model (CC0) seen from behind while it's green (dance!) and from
-/// the front when it turns round (freeze!). Replaces the traffic light drawn in code.
+/// Statue Tag's watcher, one per world: an animal seen from behind while it's green (dance!) and from the front when it
+/// turns round (freeze!).
 enum StatueWatcher: Int, CaseIterable {
-    case kid, cow, lion, penguin, astronaut
+    case tiger, tapir, orangutan, hornbill, sunBear
 
-    private var name: String { ["Kid", "Cow", "Lion", "Penguin", "Astro"][rawValue] }
-    var front: String { "Watcher\(name)" }
-    var back: String { "Watcher\(name)Back" }
+    private var name: String { ["Tiger", "Tapir", "Orangutan", "Hornbill", "SunBear"][rawValue] }
+    var front: String { "Watch\(name)" }
+    var back: String { "Watch\(name)Back" }
 }
 
 final class StatueTagMode: GameMode {
@@ -748,7 +733,7 @@ final class StatueTagMode: GameMode {
         var depth: Double = 1
     }
 
-    private var watchers: [StatueWatcher] = [.kid]
+    private var watchers: [StatueWatcher] = [.tiger]
     /// Each watcher's turns this round. The last turn, all of them together, lasts until the snap.
     private var turns: [[Turn]] = []
     private var finalStart: Double = 7
@@ -792,8 +777,8 @@ final class StatueTagMode: GameMode {
         aspect = ctx.aspect
         // One watcher on stages 1 to 3, two on 4 to 7, three from stage 8; the world's own watcher comes first.
         let n = i <= 2 ? 1 : (i <= 6 ? 2 : 3)
-        let first = StatueWatcher(rawValue: i / 2) ?? .kid
-        watchers = (0..<n).map { StatueWatcher(rawValue: (first.rawValue + $0 * 2) % StatueWatcher.allCases.count) ?? .kid }
+        let first = StatueWatcher(rawValue: i / 2) ?? .tiger
+        watchers = (0..<n).map { StatueWatcher(rawValue: (first.rawValue + $0 * 2) % StatueWatcher.allCases.count) ?? .tiger }
         plan(level: i, watchers: n)
         telegraphDuration = 1.6 + ctx.settings.tvDelay
         // Players see the TV a moment late, so a frozen player has a moment more there.
@@ -1037,7 +1022,7 @@ final class StatueTagMode: GameMode {
 
     func judge(poses: [Int: Pose], outlines: [Int: [CGPoint]], players: [Player], settings: GameSettings) -> [Int: RoundResult] {
         var out: [Int: RoundResult] = [:]
-        let looker = watchers.first ?? .kid
+        let looker = watchers.first ?? .tiger
         for p in players {
             guard seen.contains(p.id) else {
                 out[p.id] = RoundResult.notSeen

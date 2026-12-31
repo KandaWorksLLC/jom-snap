@@ -58,7 +58,7 @@ struct Gradient { struct Stop { init(color: Color, location: CGFloat) {} }; init
 struct LinearGradient: PV, ShapeStyle { init(colors: [Color], startPoint: UnitPoint, endPoint: UnitPoint) {}; init(stops: [Gradient.Stop], startPoint: UnitPoint, endPoint: UnitPoint) {}; init(gradient: Gradient, startPoint: UnitPoint, endPoint: UnitPoint) {} }
 struct RadialGradient: PV, ShapeStyle { init(colors: [Color], center: UnitPoint, startRadius: CGFloat, endRadius: CGFloat) {}; init(stops: [Gradient.Stop], center: UnitPoint, startRadius: CGFloat, endRadius: CGFloat) {}; init(gradient: Gradient, center: UnitPoint, startRadius: CGFloat, endRadius: CGFloat) {} }
 struct AngularGradient: PV, ShapeStyle { init(colors: [Color], center: UnitPoint, angle: Angle = .zero) {}; init(colors: [Color], center: UnitPoint, startAngle: Angle, endAngle: Angle) {} }
-struct Font { enum Weight { case black, heavy, bold, semibold, medium, regular, light }; enum Design { case rounded, monospaced, `default` }; static func system(size: CGFloat, weight: Weight? = nil, design: Design? = nil) -> Font { Font() }; static let headline = Font(), body = Font(), caption = Font(), title = Font(); func monospacedDigit() -> Font { self }; func weight(_ w: Weight) -> Font { self }; static func custom(_ s: String, size: CGFloat) -> Font { Font() } }
+struct Font { enum Weight { case black, heavy, bold, semibold, medium, regular, light }; enum Design { case rounded, monospaced, `default` }; static func system(size: CGFloat, weight: Weight? = nil, design: Design? = nil) -> Font { Font() }; static let headline = Font(), body = Font(), caption = Font(), title = Font(); func monospacedDigit() -> Font { self }; func weight(_ w: Weight) -> Font { self }; static func custom(_ s: String, size: CGFloat) -> Font { Font() }; static func custom(_ s: String, fixedSize: CGFloat) -> Font { Font() } }
 struct StrokeStyle { var lineWidth: CGFloat = 1, lineCap = CGLineCap.butt, lineJoin = CGLineJoin.miter, dash: [CGFloat] = [], dashPhase: CGFloat = 0; init(lineWidth: CGFloat = 1, lineCap: CGLineCap = .butt, lineJoin: CGLineJoin = .miter, miterLimit: CGFloat = 10, dash: [CGFloat] = [], dashPhase: CGFloat = 0) {} }
 protocol Shape: View { func path(in r: CGRect) -> Path }
 extension Shape { var body: Mod<Self> { Mod() }
@@ -171,3 +171,6 @@ extension Array { mutating func move(fromOffsets: IndexSet, toOffset: Int) {} }
 struct Section<H: View, C: View>: PV { init(@ViewBuilder content: () -> C, @ViewBuilder header: () -> H) {} }
 struct AccessibilityTraits: OptionSet { let rawValue: Int; static let isButton = Self(rawValue: 1), isSelected = Self(rawValue: 2) }
 extension View { func accessibilityAddTraits(_ t: AccessibilityTraits) -> some View { self }; func task<T: Equatable>(id: T, _ f: @escaping () async -> Void) -> some View { self } }
+
+struct TapGesture { init(count: Int = 1) {}; func onEnded(_ f: @escaping () -> Void) -> TapGesture { self } }
+extension View { func simultaneousGesture(_ g: TapGesture) -> some View { self } }

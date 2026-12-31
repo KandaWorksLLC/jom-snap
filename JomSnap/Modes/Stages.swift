@@ -65,7 +65,7 @@ struct GameStage: Hashable, Identifiable {
     /// What's new or harder on this stage, for its tile and the how-to-play card.
     var twist: String { StageBook.twists(kind)[index] }
     var colors: [Color] { StageBook.worlds(kind)[world].colors }
-    /// The stage tile's picture: a rendered Kenney model (CC0).
+    /// The stage tile's picture: one of our 3D models.
     var art: String { StageBook.art(kind, world: world) }
     var next: GameStage? { index + 1 < Self.count ? GameStage(kind: kind, index: index + 1) : nil }
     /// 0 on the first stage, 1 on the last.
@@ -78,44 +78,44 @@ struct GameStage: Hashable, Identifiable {
 enum StageBook {
     static func titles(_ k: ModeKind) -> [String] {
         switch k {
-        case .boxDodge: return ["Pet Park", "Bubble Garden", "Fruit Stall", "Night Market", "Gift Factory",
-                                "Toy Town", "Robot Lab", "Space Station", "Monster Island", "Thunder Castle"]
+        case .boxDodge: return ["Durian Stall", "Fruit Lane", "Spice Corner", "Chili Rush", "Toy Stall",
+                                 "Firecracker Row", "Stormy Pier", "Meteor Night", "Ghost Alley", "Midnight Market"]
         case .holeInWall: return ["Brick Lane", "Old Town", "Barn Yard", "Tree House", "Ice Palace",
                                   "Snow Fort", "Castle Gate", "Dragon Keep", "Space Dock", "Robot Works"]
-        case .statueTag: return ["Playground", "School Field", "Farm Yard", "Cow Meadow", "Jungle Path",
-                                 "Lion Rock", "Snowy Hill", "Penguin Bay", "Moon Walk", "Moon Garden"]
-        case .funnyFaces: return ["Selfie Studio", "Photo Booth", "Clown School", "Circus Tent", "Monster Mash",
-                                  "Spooky Mirror", "Pirate Cove", "Treasure Ship", "Space Cadet", "Star Show"]
+        case .statueTag: return ["Tiger's Turn", "Tiger Watch", "Tapir Trot", "Sleepy Tapir", "Orangutan Hour",
+                                 "Treetop Dance", "Hornbill Hall", "Feather Floor", "Bear Beat", "Midnight Disco"]
+        case .funnyFaces: return ["Photo Booth", "Selfie Stall", "Mask Shop", "Lantern Mirror", "Puppet Show",
+                                 "Shadow Play", "Funny Fair", "Laugh House", "Star Stage", "Grand Show"]
         case .laserGrid: return ["Neon Club", "Disco Hall", "Bank Vault", "Gold Room", "Jungle Temple",
                                  "Snake Pit", "Ice Lab", "Frozen Core", "Volcano Base", "Lava Heart"]
         case .mirrorMe: return ["Dance Studio", "Ballet Room", "Disco Floor", "Roller Rink", "Robot Factory",
                                 "Gear Room", "Ninja Dojo", "Temple Roof", "Superstar Stage", "Grand Finale"]
-        case .paintSplat: return ["Art Class", "Doodle Room", "Graffiti Alley", "Street Wall", "Candy Factory",
-                                  "Sweet Shop", "Rainy Day", "Thunder Clouds", "Galaxy Paint", "Rainbow Nebula"]
-        case .hotPotato: return ["Bomb Camp", "Fuse Lane", "Fruit Fair", "Pineapple Pier", "Pumpkin Patch",
-                                 "Spooky Farm", "Gift Shop", "Present Pile", "Bomb Squad", "Big Bang"]
+        case .paintSplat: return ["Balloon Stall", "Batik Shop", "Paint Lane", "Mural Wall", "Ink Alley",
+                                 "Squid Corner", "Rainy Night", "Color Storm", "Lantern Paint", "Rainbow Market"]
+        case .hotPotato: return ["Potato Cart", "Hot Oven", "Chili Stall", "Spice Pier", "Durian Drop",
+                                 "Spiky Row", "Firecracker Fair", "New Year Night", "Bomb Squad", "Big Bang"]
         case .rubberBand: return ["Schoolyard", "Recess", "Kampung", "Village Fair", "Beach Day",
                                   "Sunset Pier", "Rooftop", "City Lights", "Moon Base", "Star Jump"]
-        case .teamShape: return ["Coin Court", "Gold Rush", "Gem Mine", "Crystal Cave", "Star Garden",
-                                 "Wish Hill", "Heart Park", "Love Lane", "Treasure Island", "Pirate Gold"]
+        case .teamShape: return ["Coin Court", "Gold Rush", "Gem Stall", "Crystal Corner", "Star Garden",
+                                 "Wish Hill", "Heart Park", "Love Lane", "Lantern Night", "Festival Sky"]
         case .rhythmDodge: return ["Beat Street", "Drum Alley", "Crate Club", "Box Bash", "Candy Disco",
                                    "Sugar Rush", "Ice Rink", "Frost Beat", "Space Rave", "Galaxy Drop"]
-        case .bossBattle: return ["Haunted House", "Ghost Hall", "Bone Yard", "Skull Hill", "Zombie Swamp",
-                                  "Mud Bog", "Vampire Castle", "Bat Tower", "Mothership", "Saucer Throne"]
-        case .superSave: return ["Park Pitch", "Town Field", "Beach Day", "Surf Cup", "Snow Day",
-                                 "Ice Rink Cup", "Fruit Fight", "Market Mayhem", "Meteor Shower", "Planet Cup"]
-        case .popUpPals: return ["Garden", "Flower Bed", "Farm", "Barn", "Jungle",
-                                 "Treetops", "Seaside", "Coral Reef", "Moon Base", "Saucer Hive"]
-        case .tugOfWar: return ["School Field", "Sports Day", "Farm Yard", "Muddy Barn", "Jungle Camp",
-                                "River Bank", "Snow Field", "Ice Lake", "Moon Base", "Galaxy Cup"]
+        case .bossBattle: return ["Durian Throne", "Durian Palace", "Chili Kitchen", "Fire Wok", "Storm Pier",
+                                 "Thunder Bay", "Lantern Lane", "Ghost Hall", "Dragon Gate", "Dragon's Den"]
+        case .superSave: return ["Takraw Court", "Kampung Cup", "Coconut Beach", "Surf Cup", "Ice Kacang Cup",
+                                 "Frozen Goal", "Fruit Fight", "Market Mayhem", "Moonlight Match", "Moon Cup"]
+        case .popUpPals: return ["Mousedeer Burrow", "Grassy Bank", "Bear Hollow", "Honey Hill", "Rainforest",
+                                 "Treetops", "River Bank", "Mangrove Bay", "Night Zoo", "Midnight Zoo"]
+        case .tugOfWar: return ["Sun Bear Camp", "Bear Hug", "Tapir Creek", "Muddy Bank", "Orangutan Camp",
+                                 "Vine Valley", "Hornbill Hill", "Slippery Slope", "Tiger Den", "Tiger Cup"]
         }
     }
 
     static func twists(_ k: ModeKind) -> [String] {
         switch k {
-        case .boxDodge: return ["Slow buddies, side to side", "One more buddy", "Fruit on the move", "Faster fruit",
-                                "Buddies fly on a slant", "Stars drift away", "Surprise turns sooner", "Two turns a round",
-                                "A monster crowd", "Everything at once"]
+        case .boxDodge: return ["Slow durians, side to side", "One more durian", "Chilies on the move", "Faster chilies",
+                                "Toys fly on a slant", "Stars drift away", "Surprise turns sooner", "Two turns a round",
+                                "A ghostly crowd", "Everything at once"]
         case .holeInWall: return ["Easy shapes", "A bit quicker", "New shapes", "Tighter holes", "The hole slides!",
                                   "It slides further", "Trickier shapes", "Faster walls", "Tightest holes", "Everything at once"]
         case .statueTag: return ["One slow watcher", "Quicker turns", "Surprise timing", "Two watchers!", "Fake turns!",

@@ -39,7 +39,7 @@ final class TugOfWarMode: GameMode {
     var jomFrom: Double { max(0, liveDuration - 1.5) }
 
     /// The animals that pull against a player who is alone, one kind per world.
-    static let rivals = ["PetElephant", "PetPig", "PetMonkey", "PetPolar", "PetTiger"]
+    static let rivals = ["PullSunBear", "PullTapir", "PullOrangutan", "PullHornbill", "PullTiger"]
 
     private struct Beat {
         let t: Double
@@ -75,7 +75,7 @@ final class TugOfWarMode: GameMode {
     private var delay = 0.0
     private var rivalSide: Int?
     private var rivalSkill = 0.45
-    private var sprite = "PetElephant"
+    private var sprite = "PullSunBear"
     private var aspect: CGFloat = 16.0 / 9.0
     private var lastT = 0.0
     private var calledTo = -1
@@ -320,116 +320,220 @@ final class TugOfWarMode: GameMode {
 
 // MARK: - Drawing
 
-/// A plain look for the tug: mud pit, win lines, rope, flag and the next call. All of it comes from `TugState`,
-/// so the game's new look can replace this view without touching the rules.
+/// The two teams: blue pulls to the left of the screen, red to the right. While they pull, players wear their team's
+/// color instead of their own, so a team of two reads as one.
+struct TugTeams {
+    static let blue = PlayerPalette.colors[0], red = PlayerPalette.colors[1]
+
+    struct Team {
+        var players: [Player] = []
+        /// The animals on this side when nobody plays there.
+        var rival: String?
+    }
+    var left = Team(), right = Team()
+
+    init?(_ engine: GameEngine) {
+        let items = engine.items.isEmpty ? (engine.snapshot?.items ?? []) : engine.items
+        guard let state = Self.state(items) else { return nil }
+        for p in engine.players {
+            guard let side = state.pullers.first(where: { $0.id == p.id })?.side else { continue }
+            if side < 0 { left.players.append(p) } else { right.players.append(p) }
+        }
+        if let r = state.rivals {
+            if r.side < 0 { left.rival = r.sprite } else { right.rival = r.sprite }
+        }
+    }
+
+    static func state(_ items: [DrawItem]) -> TugState? {
+        for item in items { if case let .tug(s) = item { return s } }
+        return nil
+    }
+
+    static func color(_ id: Int, _ items: [DrawItem]) -> Color? {
+        state(items)?.pullers.first { $0.id == id }.map { $0.side < 0 ? blue : red }
+    }
+}
+
+/// A team at the top of the screen: its color, its buddies and their points together.
+struct TugTeamPill: View {
+    let team: TugTeams.Team
+    let name: String
+    let color: Color
+    let trailing: Bool
+    let scale: CGFloat
+
+    var body: some View {
+        HStack(spacing: 8 * scale) {
+            if !trailing { buddies }
+            Text(name).font(Theme.font(32 * scale, .black)).padding(.horizontal, 8 * scale)
+            if team.rival == nil {
+                Text("\(team.players.reduce(0) { $0 + $1.score })")
+                    .font(Theme.font(28 * scale, .black)).foregroundStyle(Theme.ink)
+                    .contentTransition(.numericText())
+                    .padding(.horizontal, 14 * scale)
+                    .frame(minWidth: 44 * scale, minHeight: 44 * scale)
+                    .background(Capsule().fill(Color.white))
+            }
+            if trailing { buddies }
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 7 * scale)
+        .frame(height: 68 * scale)
+        .panel(color, radius: 34 * scale, depth: 8 * scale)
+        .fixedSize()
+    }
+
+    @ViewBuilder private var buddies: some View {
+        if let rival = team.rival {
+            Image(rival).resizable().interpolation(.high).scaledToFit()
+                .frame(width: 56 * scale, height: 56 * scale)
+                .background(Circle().fill(Color.white))
+        }
+        ForEach(team.players) { p in BuddyView(slot: p.slot, size: 56 * scale) }
+    }
+}
+
+/// The tug: the mud between the teams, the rope running through everyone's hands, the next call in the middle, and
+/// a track along the bottom that shows who is ahead. All of it comes from `TugState`.
 struct TugView: View {
     let state: TugState
     let time: Double
     let scale: CGFloat
+    @Environment(\.visibleWorld) private var visible
+    @Environment(\.inGameWorld) private var inWorld
 
-    private static let left = Color(red: 1, green: 0.38, blue: 0.42)
-    private static let right = Color(red: 0.25, green: 0.6, blue: 1)
     /// How far from the middle each win line is, as a share of the width.
     private static let reach: CGFloat = 0.2
 
     var body: some View {
         GeometryReader { g in
             let w = g.size.width, h = g.size.height
-            let y = h * 0.6
             let flag = w * (0.5 + Self.reach * CGFloat(state.rope))
+            let line = ropePoints(w: w, h: h, flag: flag)
+            let flagY = line.first { $0.x == flag }?.y ?? h * 0.6
             ZStack {
-                Ellipse()
-                    .fill(Color(red: 0.42, green: 0.28, blue: 0.18).opacity(0.75))
-                    .overlay(Ellipse().stroke(Color(red: 0.28, green: 0.18, blue: 0.11), lineWidth: 5 * scale))
-                    .frame(width: w * Self.reach * 1.7, height: h * 0.1)
-                    .position(x: w / 2, y: h * 0.9)
-                line(Self.left, won: state.winner == -1, x: w * (0.5 - Self.reach), h: h)
-                line(Self.right, won: state.winner == 1, x: w * (0.5 + Self.reach), h: h)
-                rope(w: w, y: y, flag: flag)
+                if !inWorld { mud.frame(width: w * Self.reach * 1.9, height: h * 0.12).position(x: w / 2, y: h * 0.9) }
+                rope(line, flag: CGPoint(x: flag, y: flagY))
                 if let r = state.rivals {
                     ForEach(0..<2, id: \.self) { k in
+                        // The sprites look left, over the rope at the other team; the team on the left is their mirror image.
                         Image(r.sprite)
                             .resizable()
                             .interpolation(.high)
                             .scaledToFit()
-                            .frame(width: h * 0.26)
-                            .rotationEffect(.degrees(Double(r.side) * (8 + 3 * sin(time * 3 + Double(k)))))
-                            .position(x: w * (0.5 + CGFloat(r.side) * (0.3 + 0.13 * CGFloat(k))), y: h * 0.7)
+                            .frame(width: h * 0.34)
+                            .scaleEffect(x: r.side < 0 ? -1 : 1, y: 1)
+                            .rotationEffect(.degrees(Double(r.side) * 3 * sin(time * 3 + Double(k))))
+                            .position(x: w * (0.5 + CGFloat(r.side) * (0.29 + 0.13 * CGFloat(k))), y: h * 0.64)
                     }
                 }
-                Image(systemName: "flag.fill")
-                    .font(.system(size: h * 0.1, weight: .black))
-                    .foregroundStyle(Theme.sun)
-                    .shadow(color: .black.opacity(0.4), radius: 4 * scale)
-                    .position(x: flag + h * 0.03, y: y - h * 0.06)
-                // Which way each player pulls, by their hands: the middle one of three needs to know their team.
-                ForEach(state.pullers, id: \.id) { p in
-                    if let at = p.hands, state.winner == nil {
-                        Image(systemName: p.side < 0 ? "arrowshape.left.fill" : "arrowshape.right.fill")
-                            .font(.system(size: h * 0.055, weight: .black))
-                            .foregroundStyle(p.side < 0 ? Self.left : Self.right)
-                            .outlined(.white, width: 2 * scale)
-                            .position(x: at.x * w + CGFloat(p.side) * h * 0.08, y: at.y * h)
-                    }
+                if let c = state.call {
+                    call(c, h: h).position(x: w / 2, y: (visible.minY + visible.height * 0.735) * h)
                 }
-                if let c = state.call { call(c, h: h).position(x: w / 2, y: h * 0.3) }
+                // Between the team names. The calls are low down, so neither hides a face.
+                track.position(x: w / 2, y: visible.minY * h + 57 * scale)
             }
         }
     }
 
-    private func line(_ color: Color, won: Bool, x: CGFloat, h: CGFloat) -> some View {
-        Capsule()
-            .fill(color)
-            .overlay(Capsule().stroke(.white, lineWidth: (won ? 5 : 2) * scale))
-            .frame(width: (won ? 18 : 10) * scale, height: h * 0.42)
-            .position(x: x, y: h * 0.68)
+    private var mud: some View {
+        ZStack {
+            Ellipse().fill(Color(red: 0.29, green: 0.17, blue: 0.11))
+            Ellipse().fill(Color(red: 0.45, green: 0.28, blue: 0.18)).padding(7 * scale)
+            Ellipse().fill(Color.white.opacity(0.22)).frame(width: 90 * scale, height: 11 * scale).offset(x: -50 * scale, y: -14 * scale)
+        }
     }
 
-    private func rope(w: CGFloat, y: CGFloat, flag: CGFloat) -> some View {
+    /// The rope from edge to edge, through every pair of hands the camera sees and through the flag.
+    private func ropePoints(w: CGFloat, h: CGFloat, flag: CGFloat) -> [CGPoint] {
+        let hands = state.pullers.compactMap(\.hands).filter { $0.y > 0.3 && $0.y < 0.85 }
+            .map { CGPoint(x: $0.x * w, y: $0.y * h) }
+            .filter { abs($0.x - flag) > w * 0.05 }
+            .sorted { $0.x < $1.x }
+        let level = hands.isEmpty ? h * 0.6 : hands.map(\.y).reduce(0, +) / CGFloat(hands.count)
+        let all = (hands + [CGPoint(x: flag, y: level)]).sorted { $0.x < $1.x }
+        return [CGPoint(x: -30, y: all[0].y)] + all + [CGPoint(x: w + 30, y: all[all.count - 1].y)]
+    }
+
+    private func rope(_ pts: [CGPoint], flag: CGPoint) -> some View {
         Canvas { ctx, _ in
             var p = Path()
-            p.move(to: CGPoint(x: -20, y: y))
-            p.addLine(to: CGPoint(x: w + 20, y: y))
-            let t = 20 * scale
-            ctx.stroke(p, with: .color(Color(red: 0.42, green: 0.26, blue: 0.12)), lineWidth: t + 5 * scale)
-            ctx.stroke(p, with: .color(Color(red: 0.88, green: 0.68, blue: 0.4)), lineWidth: t)
-            // The twists move with the flag, so the rope is seen to slide.
-            var twists = Path()
-            let gap = 26 * scale
-            var x = flag.truncatingRemainder(dividingBy: gap) - gap
-            while x < w + gap {
-                twists.move(to: CGPoint(x: x, y: y + t / 2))
-                twists.addLine(to: CGPoint(x: x + 13 * scale, y: y - t / 2))
-                x += gap
+            p.move(to: pts[0])
+            for i in 1..<pts.count {
+                // Level at every hand, a smooth slope in between.
+                let a = pts[i - 1], b = pts[i], m = (a.x + b.x) / 2
+                p.addCurve(to: b, control1: CGPoint(x: m, y: a.y), control2: CGPoint(x: m, y: b.y))
             }
-            ctx.stroke(twists, with: .color(Color(red: 0.6, green: 0.4, blue: 0.2)), lineWidth: 4 * scale)
+            let t = 19 * scale
+            func line(_ width: CGFloat, dash: [CGFloat] = [], phase: CGFloat = 0) -> StrokeStyle {
+                StrokeStyle(lineWidth: width, lineCap: .butt, lineJoin: .round, dash: dash, dashPhase: phase)
+            }
+            ctx.stroke(p, with: .color(Color(red: 0.45, green: 0.27, blue: 0.12)), style: line(t * 1.3))
+            ctx.stroke(p, with: .color(Color(red: 0.95, green: 0.78, blue: 0.5)), style: line(t))
+            // The strands move with the flag, so the rope is seen to slide.
+            ctx.stroke(p, with: .color(Color(red: 0.8, green: 0.58, blue: 0.3)), style: line(t, dash: [6 * scale, 16 * scale], phase: -flag.x))
+            let cloth = CGRect(x: flag.x - 20 * scale, y: flag.y - 6 * scale, width: 40 * scale, height: 66 * scale)
+            var shape = Path()
+            shape.move(to: CGPoint(x: cloth.minX, y: cloth.minY))
+            shape.addLine(to: CGPoint(x: cloth.maxX, y: cloth.minY))
+            shape.addLine(to: CGPoint(x: cloth.maxX, y: cloth.maxY))
+            shape.addLine(to: CGPoint(x: cloth.midX, y: cloth.maxY - 15 * scale))
+            shape.addLine(to: CGPoint(x: cloth.minX, y: cloth.maxY))
+            shape.closeSubpath()
+            ctx.stroke(shape, with: .color(.white), style: StrokeStyle(lineWidth: 8 * scale, lineCap: .round, lineJoin: .round))
+            ctx.fill(shape, with: .color(Theme.sun))
         }
     }
 
-    private func call(_ c: TugState.Call, h: CGFloat) -> some View {
-        let color: Color = c == .down ? Theme.mint : (c == .superHeave ? Theme.sun : Theme.coral)
-        let size = h * 0.2
-        return ZStack {
-            // The ring closes on the button: move when they meet.
-            Circle()
-                .stroke(color, lineWidth: 8 * scale)
-                .frame(width: size, height: size)
-                .scaleEffect(1 + 1.1 * CGFloat(1 - state.closeness))
-                .opacity(state.closeness > 0 ? 0.9 : 0)
-            Circle()
-                .fill(color)
-                .overlay(Circle().stroke(.white, lineWidth: 5 * scale))
-                .frame(width: size, height: size)
-                .scaleEffect(state.now ? 1.15 : 1)
-            VStack(spacing: 2 * scale) {
-                Image(systemName: c == .down ? "arrow.down" : "arrow.left.and.right")
-                    .font(.system(size: size * 0.32, weight: .black))
-                Text(c == .down ? "DOWN!" : (c == .superHeave ? "SUPER!" : "HEAVE!"))
-                    .font(Theme.font(size * 0.2, .black))
-                    .fixedSize()
+    /// Who is ahead: the flag slides along from one team's end to the other's.
+    private var track: some View {
+        let w = 500 * scale, h = 26 * scale
+        let x = w * CGFloat(0.5 + 0.44 * state.rope)
+        return ZStack(alignment: .leading) {
+            HStack(spacing: 0) {
+                TugTeams.blue.frame(width: x)
+                TugTeams.red
             }
-            .foregroundStyle(.white)
-            .shadow(color: .black.opacity(0.45), radius: 2 * scale)
+            .frame(width: w, height: h)
+            .clipShape(Capsule())
+            .overlay(Capsule().stroke(Color.white, lineWidth: 5 * scale))
+            ZStack {
+                Circle().fill(Theme.lip).offset(y: 5 * scale)
+                Circle().fill(Color.white)
+                Image(systemName: state.winner == nil || state.winner == 0 ? "flag.fill" : "trophy.fill")
+                    .font(.system(size: 26 * scale, weight: .black))
+                    .foregroundStyle(Theme.sun)
+            }
+            .frame(width: 60 * scale, height: 60 * scale)
+            .offset(x: x - 30 * scale)
         }
+        .frame(width: w, height: 60 * scale)
+        .animation(.spring(response: 0.3, dampingFraction: 0.7), value: state.rope)
+    }
+
+    /// The next call. A white ring closes on it: move when they meet.
+    private func call(_ c: TugState.Call, h: CGFloat) -> some View {
+        let size = h * 0.2
+        let color: Color = c == .down ? Theme.blue : (c == .superHeave ? Theme.sun : Theme.red)
+        let lip: Color = c == .heave ? Theme.redLip : Theme.lip
+        return ZStack {
+            Circle().stroke(Color.white.opacity(0.45), lineWidth: 8 * scale)
+                .frame(width: size * 1.18, height: size * 1.18)
+            Circle().stroke(Color.white, lineWidth: 9 * scale)
+                .frame(width: size * 1.18, height: size * 1.18)
+                .scaleEffect(1 + 0.75 * CGFloat(1 - state.closeness))
+                .opacity(state.closeness > 0 ? 1 : 0)
+            Circle().fill(lip).frame(width: size, height: size).offset(y: 7 * scale)
+            Circle().fill(color).frame(width: size, height: size)
+            VStack(spacing: 0) {
+                Text(c == .down ? "Down!" : (c == .superHeave ? "Super!" : "Pull!"))
+                    .font(Theme.font(size * 0.27, .black))
+                    .fixedSize()
+                Image(systemName: c == .down ? "arrow.down" : "arrow.left.and.right")
+                    .font(.system(size: size * 0.2, weight: .black))
+            }
+            .foregroundStyle(c == .superHeave ? Theme.ink : .white)
+        }
+        .scaleEffect(state.now ? 1.12 : 1)
     }
 }

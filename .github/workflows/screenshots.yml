@@ -21,6 +21,12 @@ jobs:
     # The xcode27 job below checks that everything compiles with the IPA build's Xcode.
     runs-on: macos-26
     timeout-minutes: 45
+    # Five Macs at once, each with its own share of the pictures: one after another took over half an hour, and the
+    # simulator sometimes hung. A share is a set of picture numbers (see wanted below).
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [screens, games, games2, snaps, world]
     steps:
       - uses: actions/checkout@v4
 
@@ -74,9 +80,11 @@ jobs:
 
       - name: Take screenshots
         # The crash log shots and the crash test add about three minutes to the Dodge & Grab clips.
-        timeout-minutes: 25
-        # A commit message with [quick] skips the crash test and the Dodge & Grab clips (about 6 minutes).
+        timeout-minutes: 32
+        # A commit message with [quick] skips the crash test, the Dodge & Grab clips, the crowd, Statue Tag in motion and the iPhone Duo's shapes.
         env:
+          PART: ${{ matrix.part }}
+          MESSAGE: ${{ github.event.head_commit.message }}
           QUICK: ${{ contains(github.event.head_commit.message, '[quick]') }}
         run: |
           APP=build/Build/Products/Debug-iphonesimulator/JomSnap.app
@@ -84,31 +92,58 @@ jobs:
           xcrun simctl install "$SIM" "$APP"
           xcrun simctl privacy "$SIM" grant camera "$BID" || true
           mkdir -p shots
+          # The simulator sometimes shuts down under load. One lost picture must not lose the rest: start it again and go on.
+          simctl() {
+            command xcrun simctl "$@" && return 0
+            [ "$1" = terminate ] && return 0
+            echo "simctl $1 failed, starting the simulator again"
+            command xcrun simctl shutdown "$SIM" 2>/dev/null || true
+            command xcrun simctl bootstatus "$SIM" -b || true
+            command xcrun simctl "$@" || echo "simctl $1 failed twice"
+          }
+          # [only 10 58 74] in the commit message takes just those pictures, to check a few fixes again.
+          ONLY=$(printf '%s' "$MESSAGE" | sed -n 's/.*\[only \([0-9 ]*\)\].*/\1/p' | head -1)
+          # Is this picture in this Mac's share?
+          wanted() {
+            local n=$((10#${1%%-*}))
+            [ -z "$ONLY" ] || [[ " $ONLY " == *" ${1%%-*} "* ]] || return 1
+            case $PART in
+              screens) [ $n -lt 30 ] || { [ $n -ge 45 ] && [ $n -lt 50 ]; } ;;
+              games) [ $n -ge 30 ] && [ $n -lt 37 ] ;;
+              games2) [ $n -ge 37 ] && [ $n -lt 45 ] ;;
+              snaps) [ $n -ge 50 ] && [ $n -lt 70 ] ;;
+              world) [ $n -ge 70 ] ;;
+            esac
+          }
           # shot <name> <scene> <portrait YES|NO> <wait seconds> [screen aspect, width / height]
           # The optional aspect letterboxes the app to another screen shape, e.g. the iPhone Duo's (about 1.42).
           shot() {
-            xcrun simctl terminate "$SIM" "$BID" 2>/dev/null || true
-            xcrun simctl launch "$SIM" "$BID" -JomSnapDemo "$2" -JomSnapDemoPortrait "$3" -JomSnapDemoAspect "${5:-0}"
+            wanted "$1" || return 0
+            simctl terminate "$SIM" "$BID" 2>/dev/null
+            simctl launch "$SIM" "$BID" -JomSnapDemo "$2" -JomSnapDemoPortrait "$3" -JomSnapDemoAspect "${5:-0}"
             sleep "$4"
-            xcrun simctl io "$SIM" screenshot "shots/$1.png"
+            simctl io "$SIM" screenshot "shots/$1.png"
+            simctl terminate "$SIM" "$BID" 2>/dev/null
             # The simulator saves the screen the way the phone is held upright; turn landscape shots around.
-            if [ "$3" = "NO" ]; then sips -r 270 "shots/$1.png" >/dev/null; fi
+            if [ "$3" = "NO" ]; then sips -r 270 "shots/$1.png" >/dev/null || true; fi
           }
           # The very first launch adds the sample players, which is slow in the simulator and left the first
           # shot blank, so warm up once and throw that picture away.
-          shot 00-warmup title NO 20
-          rm -f shots/00-warmup.png
+          simctl launch "$SIM" "$BID" -JomSnapDemo title -JomSnapDemoPortrait NO -JomSnapDemoAspect 0
+          sleep 20
           shot 01-title-landscape title NO 8
           shot 02-title-portrait title YES 8
           # Who's playing?: two saved players found, one person who isn't a saved player.
           shot 18-identify-landscape identify NO 10
           shot 19-identify-portrait identify YES 10
-          shot 20-identify-duo-landscape identify NO 10 1.42
+          [ "$QUICK" = true ] || shot 20-identify-duo-landscape identify NO 10 1.42
           shot 21-identify-phone-controls controls YES 10
           # The game picker a few seconds after the player on the right walked out of view.
           shot 22-missing-player-landscape missing NO 12
-          shot 03-title-duo-landscape title NO 8 1.42
-          shot 04-title-duo-portrait title YES 8 0.704
+          # Finding a lost player by tapping them in a still picture on the phone.
+          shot 48-fix-player-portrait fix YES 12
+          [ "$QUICK" = true ] || shot 03-title-duo-landscape title NO 8 1.42
+          [ "$QUICK" = true ] || shot 04-title-duo-portrait title YES 8 0.704
           shot 05-staging-landscape staging NO 9
           shot 06-staging-portrait staging YES 9
           shot 07-staging-duo-landscape staging NO 9 1.42
@@ -117,20 +152,22 @@ jobs:
           # The snap gallery with sample snaps over three days, and with some of them selected.
           shot 45-gallery-portrait gallery YES 12
           shot 46-gallery-select-portrait galleryselect YES 8
-          shot 47-gallery-select-landscape galleryselect NO 8
+          [ "$QUICK" = true ] || shot 47-gallery-select-landscape galleryselect NO 8
           shot 10-results-landscape results NO 11
           shot 11-results-portrait results YES 11
-          shot 15-crashlog-landscape crashlog NO 8
-          shot 16-crashlog-portrait crashlog YES 8
+          [ "$QUICK" = true ] || shot 15-crashlog-landscape crashlog NO 8
+          [ "$QUICK" = true ] || shot 16-crashlog-portrait crashlog YES 8
           # 1.12: stage pickers, a get-ready card, and a round of every game (played the TV way) at a stage that
           # shows its art. The game scene holds round 1 half way through its live part, so the picture is taken mid-play
           # however long the launch takes. gshot <name> <scene> <game> <0-based stage> <seconds to wait>
           gshot() {
-            xcrun simctl terminate "$SIM" "$BID" 2>/dev/null || true
-            xcrun simctl launch "$SIM" "$BID" -JomSnapDemo "$2" -JomSnapDemoPortrait NO -JomSnapDemoAspect 0 \
+            wanted "$1" || return 0
+            simctl terminate "$SIM" "$BID" 2>/dev/null
+            simctl launch "$SIM" "$BID" -JomSnapDemo "$2" -JomSnapDemoPortrait NO -JomSnapDemoAspect 0 \
               -JomSnapDemoMode "$3" -JomSnapDemoStage "$4" -JomSnapDemoRound 0 -JomSnapDemoFreeze 0.5
             sleep "$5"
-            xcrun simctl io "$SIM" screenshot "shots/$1.png" && sips -r 270 "shots/$1.png" >/dev/null
+            simctl io "$SIM" screenshot "shots/$1.png" && sips -r 270 "shots/$1.png" >/dev/null || true
+            simctl terminate "$SIM" "$BID" 2>/dev/null
           }
           gshot 23-stages-statue stages statueTag 0 9
           gshot 24-stages-tug stages tugOfWar 0 9
@@ -148,7 +185,6 @@ jobs:
           gshot 37-potato game hotPotato 4 16
           gshot 38-band game rubberBand 4 16
           gshot 39-team game teamShape 2 16
-          gshot 40-rhythm game rhythmDodge 6 16
           gshot 41-boss game bossBattle 8 16
           gshot 42-save game superSave 2 16
           gshot 43-pals game popUpPals 4 16
@@ -157,13 +193,15 @@ jobs:
           # (-JomSnapDemoFreeze holds the live part, -JomSnapDemoHold snap holds the snap moment at -JomSnapDemoSnapAt
           # seconds, -JomSnapDemoHold scoreboard holds the points screen).
           hshot() {
+            wanted "$1" || return 0
             local name=$1 game=$2 stage=$3 wait=$4
             shift 4
-            xcrun simctl terminate "$SIM" "$BID" 2>/dev/null || true
-            xcrun simctl launch "$SIM" "$BID" -JomSnapDemo game -JomSnapDemoPortrait NO -JomSnapDemoAspect 0 \
+            simctl terminate "$SIM" "$BID" 2>/dev/null
+            simctl launch "$SIM" "$BID" -JomSnapDemo game -JomSnapDemoPortrait NO -JomSnapDemoAspect 0 \
               -JomSnapDemoMode "$game" -JomSnapDemoStage "$stage" -JomSnapDemoRound 0 "$@"
             sleep "$wait"
-            xcrun simctl io "$SIM" screenshot "shots/$name.png" && sips -r 270 "shots/$name.png" >/dev/null
+            simctl io "$SIM" screenshot "shots/$name.png" && sips -r 270 "shots/$name.png" >/dev/null || true
+            simctl terminate "$SIM" "$BID" 2>/dev/null
           }
           hshot 50-wall-jooom holeInWall 2 16 -JomSnapDemoFreeze 0.85
           hshot 51-wall-shutter holeInWall 2 26 -JomSnapDemoHold snap -JomSnapDemoSnapAt 0.03
@@ -175,49 +213,60 @@ jobs:
           hshot 57-points-dodge boxDodge 4 32 -JomSnapDemoHold scoreboard
           hshot 58-points-boss bossBattle 8 32 -JomSnapDemoHold scoreboard
           hshot 59-points-statue statueTag 3 40 -JomSnapDemoHold scoreboard
+          # The game world: players cut out of the room and standing in the night market, on a TV's shape of screen.
+          hshot 70-world-dodge boxDodge 0 16 -JomSnapDemoFreeze 0.5 -JomSnapDemoWorld YES -JomSnapDemoAspect 1.7778
+          hshot 71-world-tug tugOfWar 2 16 -JomSnapDemoFreeze 0.5 -JomSnapDemoWorld YES -JomSnapDemoAspect 1.7778
+          hshot 72-world-statue statueTag 2 16 -JomSnapDemoFreeze 0.4 -JomSnapDemoWorld YES -JomSnapDemoAspect 1.7778
+          hshot 73-world-boss bossBattle 0 16 -JomSnapDemoFreeze 0.5 -JomSnapDemoWorld YES -JomSnapDemoAspect 1.7778
+          hshot 74-world-points boxDodge 0 32 -JomSnapDemoHold scoreboard -JomSnapDemoWorld YES -JomSnapDemoAspect 1.7778
+          if [ "$QUICK" = "true" ]; then
+            DATA=$(xcrun simctl get_app_container "$SIM" "$BID" data) && mkdir -p shots/logs && cp -R "$DATA/Documents/Logs/." shots/logs/ || true
+            ls -la shots; exit 0
+          fi
+          if [ $PART = snaps ]; then
           # Five people watching, one walking in front of the players: outlines and tracking in a crowd. The game's
           # log says how often each player was on the right body ("Crowd demo").
-          xcrun simctl terminate "$SIM" "$BID" 2>/dev/null || true
-          xcrun simctl launch "$SIM" "$BID" -JomSnapDemo game -JomSnapDemoPortrait NO -JomSnapDemoAspect 0 \
+          simctl terminate "$SIM" "$BID" 2>/dev/null
+          simctl launch "$SIM" "$BID" -JomSnapDemo game -JomSnapDemoPortrait NO -JomSnapDemoAspect 0 \
             -JomSnapDemoMode boxDodge -JomSnapDemoStage 2 -JomSnapDemoRound 0 -JomSnapDemoCrowd YES -JomSnapDemoFreeze 0.4
           sleep 24
           for k in a b c d e f; do
-            xcrun simctl io "$SIM" screenshot "shots/61-crowd-$k.png" && sips -r 270 "shots/61-crowd-$k.png" >/dev/null
+            simctl io "$SIM" screenshot "shots/61-crowd-$k.png" && sips -r 270 "shots/61-crowd-$k.png" >/dev/null
             sleep 1.3
           done
           hshot 62-crowd-snap boxDodge 2 26 -JomSnapDemoCrowd YES -JomSnapDemoHold snap -JomSnapDemoSnapAt 0.9
           sleep 8
           # Statue Tag played on (two watchers): pictures a few seconds apart, dancing, a watcher turning, a freeze.
-          xcrun simctl terminate "$SIM" "$BID" 2>/dev/null || true
-          xcrun simctl launch "$SIM" "$BID" -JomSnapDemo game -JomSnapDemoPortrait NO -JomSnapDemoAspect 0 \
+          simctl terminate "$SIM" "$BID" 2>/dev/null
+          simctl launch "$SIM" "$BID" -JomSnapDemo game -JomSnapDemoPortrait NO -JomSnapDemoAspect 0 \
             -JomSnapDemoMode statueTag -JomSnapDemoStage 3 -JomSnapDemoRound 0
           sleep 9
           for k in a b c d e f; do
-            xcrun simctl io "$SIM" screenshot "shots/60-statue-$k.png" && sips -r 270 "shots/60-statue-$k.png" >/dev/null
+            simctl io "$SIM" screenshot "shots/60-statue-$k.png" && sips -r 270 "shots/60-statue-$k.png" >/dev/null
             sleep 1.5
           done
-          if [ "$QUICK" = "true" ]; then
-            DATA=$(xcrun simctl get_app_container "$SIM" "$BID" data) && mkdir -p shots/logs && cp -R "$DATA/Documents/Logs/." shots/logs/ || true
-            ls -la shots; exit 0
           fi
+          if [ $PART = screens ]; then
           # Crash on purpose, then reopen Settings: the game's own log should hold the crash and its date.
-          xcrun simctl terminate "$SIM" "$BID" 2>/dev/null || true
-          xcrun simctl launch "$SIM" "$BID" -JomSnapDemo crashtest -JomSnapDemoPortrait NO -JomSnapDemoAspect 0
+          simctl terminate "$SIM" "$BID" 2>/dev/null
+          simctl launch "$SIM" "$BID" -JomSnapDemo crashtest -JomSnapDemoPortrait NO -JomSnapDemoAspect 0
           sleep 10
           shot 17-after-crash-test crashlog NO 8
           DATA=$(xcrun simctl get_app_container "$SIM" "$BID" data)
           mkdir -p shots/logs && cp -R "$DATA/Documents/Logs/." shots/logs/ || true
+          fi
+          if [ $PART = games ]; then
           # Dodge & Grab, played the TV way: a screen recording of one round (to show which boxes move and
           # which sit still) with two screenshots taken along the way. clip <name> <0-based round>
           clip() {
-            xcrun simctl terminate "$SIM" "$BID" 2>/dev/null || true
-            xcrun simctl launch "$SIM" "$BID" -JomSnapDemo dodge -JomSnapDemoPortrait NO -JomSnapDemoAspect 0 -JomSnapDemoRound "$2"
+            simctl terminate "$SIM" "$BID" 2>/dev/null
+            simctl launch "$SIM" "$BID" -JomSnapDemo dodge -JomSnapDemoPortrait NO -JomSnapDemoAspect 0 -JomSnapDemoRound "$2"
             xcrun simctl io "$SIM" recordVideo --codec=h264 --force "shots/$1.mp4" &
             REC=$!
             sleep 6
-            xcrun simctl io "$SIM" screenshot "shots/$1-a.png" && sips -r 270 "shots/$1-a.png" >/dev/null
+            simctl io "$SIM" screenshot "shots/$1-a.png" && sips -r 270 "shots/$1-a.png" >/dev/null
             sleep 2
-            xcrun simctl io "$SIM" screenshot "shots/$1-b.png" && sips -r 270 "shots/$1-b.png" >/dev/null
+            simctl io "$SIM" screenshot "shots/$1-b.png" && sips -r 270 "shots/$1-b.png" >/dev/null
             sleep 10
             kill -INT "$REC" || true
             wait "$REC" || true
@@ -225,6 +274,7 @@ jobs:
           clip 12-dodge-round1 0
           clip 13-dodge-round3 2
           clip 14-dodge-round5 4
+          fi
           ls -la shots
 
       # In the run's own log too, so the result survives a failed upload (storage full).
@@ -235,7 +285,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: screenshots
+          name: screenshots-${{ matrix.part }}
           path: shots/
           # Kelvin's Actions storage is small (0.5 GB) and one run is up to 145 MB.
           retention-days: 3

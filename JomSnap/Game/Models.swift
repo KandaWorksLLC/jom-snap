@@ -157,11 +157,21 @@ enum BodyPart: CaseIterable, Hashable {
 
 enum PlayerPalette {
     static let colors: [Color] = [
-        Color(red: 0.0, green: 0.82, blue: 1.0),
-        Color(red: 1.0, green: 0.27, blue: 0.78),
-        Color(red: 0.55, green: 1.0, blue: 0.22),
-        Color(red: 1.0, green: 0.62, blue: 0.1),
+        Color(red: 0.082, green: 0.529, blue: 0.91),
+        Color(red: 0.91, green: 0.208, blue: 0.353),
+        Color(red: 1.0, green: 0.76, blue: 0.10),
+        Color(red: 0.122, green: 0.663, blue: 0.341),
     ]
+    /// The animal that goes with each color.
+    enum Buddy: String {
+        case tapir = "Tapir", mousedeer = "Mousedeer", hornbill = "Hornbill", orangutan = "Orangutan"
+        var face: String { "Face\(rawValue)" }
+        var pal: String { "Pal\(rawValue)" }
+        var title: String { rawValue }
+    }
+    static func buddy(_ id: Int) -> Buddy { [.tapir, .mousedeer, .hornbill, .orangutan][abs(id) % 4] }
+    /// Letters on the player's color: dark on yellow, white on the rest.
+    static func text(_ id: Int) -> Color { abs(id) % 4 == 2 ? Theme.ink : .white }
     static func color(_ id: Int) -> Color { colors[id % colors.count] }
 }
 
@@ -187,7 +197,9 @@ struct Player: Identifiable {
     /// color doesn't change at that moment.
     var colorSlot: Int?
 
-    var color: Color { PlayerPalette.color(colorSlot ?? id) }
+    var color: Color { PlayerPalette.color(slot) }
+    /// Which color and animal buddy the player has.
+    var slot: Int { colorSlot ?? id }
     var name: String { profileName ?? "P\(id + 1)" }
 }
 
@@ -359,7 +371,7 @@ enum DrawItem {
     case weakPoint(center: CGPoint, radius: CGFloat, hit: Bool, solid: Bool)
     /// Rubber Band Jump: the band at height y, the knot sweeping along it, and whether to jump (low) or duck (high).
     case band(y: CGFloat, knotX: CGFloat, low: Bool, solid: Bool, look: Int)
-    /// A picture from the asset catalog (a rendered Kenney model), `size` wide and tall, turned by `angle` degrees.
+    /// A picture from the asset catalog (one of our 3D models), `size` wide and tall, turned by `angle` degrees.
     case sprite(name: String, center: CGPoint, size: CGFloat, alpha: Double, angle: Double)
     /// Points or a word popping up ("+2", "SAVE!"): green when good, red when not. `size` is the text height.
     case popText(center: CGPoint, text: String, good: Bool, size: CGFloat)
@@ -393,7 +405,7 @@ struct RoundResult {
 struct ScoreLine: Hashable {
     var text: String
     var points: Int
-    /// A picture of what was touched or caught (a rendered Kenney model in the asset catalog), if there is one.
+    /// A picture of what was touched or caught (one of our 3D models in the asset catalog), if there is one.
     var art: String?
     /// Otherwise an SF Symbol.
     var symbol: String?
@@ -428,5 +440,7 @@ struct Snapshot: Identifiable {
     var outlines: [Int: BodyOutline] = [:]
     /// The players alone, when the game world is on.
     var cutout: PlayerCutout?
+    /// The world they're in then (`WorldArt`).
+    var world = "WorldDusk"
     let date = Date()
 }

@@ -178,20 +178,19 @@ enum Judge {
     }
 }
 
-/// Names for the game's pictures, for the points screen ("Bunny bonked your arm").
+/// Names for the game's pictures, for the points screen ("Durian bonked your arm").
 enum ArtName {
     private static let names: [String: String] = [
-        "SpaceUfoA": "UFO", "SpaceUfoB": "UFO", "SpaceUfoC": "UFO", "SpaceUfoD": "UFO", "SpaceAstro": "Astronaut",
-        "GiftCubeA": "Present", "GiftCubeB": "Present", "GiftRectA": "Present", "GiftRectB": "Present",
-        "GiftRoundA": "Present", "GiftRoundB": "Present", "SpookyKeeper": "Gravekeeper", "SpookyPumpkinTall": "Pumpkin",
-        "ItemCrateStrong": "Crate", "ItemSpikes": "Spiky saw", "PetPolar": "Polar bear", "IceBlock": "Ice block",
+        "DurianRed": "Durian", "ChiliGreen": "Chili", "GhostPurple": "Ghost", "GhostGreen": "Ghost", "GiftBox": "Present",
+        "Gasing": "Spinning top", "TakrawRed": "Takraw", "TakrawBlue": "Takraw", "Soccer": "Football", "BalloonRed": "Balloon",
+        "BalloonBlue": "Balloon",
     ]
 
-    /// "PetBunny" is "Bunny", "FoodWatermelon" is "Watermelon".
+    /// "PalTiger" is "Tiger".
     static func of(_ art: String) -> String {
         if let n = names[art] { return n }
         var name = art
-        for prefix in ["Pet", "Food", "Gift", "Space", "Spooky", "Item", "Watcher"] where name.hasPrefix(prefix) {
+        for prefix in ["Pal", "Pull", "Watch", "Boss"] where name.hasPrefix(prefix) {
             name = String(name.dropFirst(prefix.count))
             break
         }
@@ -870,9 +869,9 @@ final class PaintSplatMode: GameMode {
     static let teamColors = [Color(red: 1.0, green: 0.3, blue: 0.35), Color(red: 0.15, green: 0.6, blue: 1.0)]
     static let teamNames = ["Red", "Blue"]
     static let inkColor = Color(red: 0.13, green: 0.11, blue: 0.18)
-    /// The paint balls: Kenney Minigolf balls and a Pirate cannon ball for the ink (CC0).
-    static let ballArt = ["BallRed", "BallBlue"]
-    static let inkArt = "BallInk"
+    /// The paint balloons, and a blot of ink.
+    static let ballArt = ["BalloonRed", "BalloonBlue"]
+    static let inkArt = "Ink"
 
     func startRound(_ ctx: RoundContext) {
         aspect = ctx.aspect
@@ -1019,11 +1018,11 @@ final class PaintSplatMode: GameMode {
 
 // MARK: - Hot Potato
 
-/// What gets passed around in Hot Potato, one per world: Kenney models (CC0) rendered to PNG.
+/// What gets passed around in Hot Potato, one per world: our own 3D models rendered to PNG.
 enum HotItem: Int, CaseIterable {
-    case bomb, pineapple, pumpkin, present, megaBomb
+    case potato, chili, durian, firecracker, bomb
 
-    var sprite: String { ["ItemBomb", "FoodPineapple", "SpookyPumpkin", "GiftRoundA", "ItemBomb"][rawValue] }
+    var sprite: String { ["Potato", "Chili", "Durian", "Firecracker", "Bomb"][rawValue] }
 }
 
 final class HotPotatoMode: GameMode {
@@ -1046,7 +1045,7 @@ final class HotPotatoMode: GameMode {
     private var aspect: CGFloat = 16.0 / 9.0
     private var delay: Double = 0
     private var fuse: Double = 1
-    private var look = HotItem.bomb
+    private var look = HotItem.potato
     /// How often it landed on each player, and how often they got out from under it in time.
     private var landings: [Int: Int] = [:]
     private var escapes: [Int: Int] = [:]
@@ -1417,8 +1416,8 @@ final class TeamShapeMode: GameMode {
     }()
     /// Shapes one body can make, for solo play.
     private static let soloShapes: Set<String> = ["T", "Y", "V", "X"]
-    /// What the dots are, one per world: Kenney models (CC0) rendered to PNG.
-    static let tokens = ["ItemCoin", "ItemJewel", "ItemStar", "ItemHeart", "ItemChest"]
+    /// What the dots are, one per world: our own 3D models rendered to PNG.
+    static let tokens = ["Coin", "Gem", "Star", "Heart", "Lantern"]
 
     private var shape = TeamShapeMode.shapes[0]
     private var dots: [CGPoint] = []
@@ -1551,8 +1550,8 @@ final class RhythmDodgeMode: GameMode {
     private(set) var telegraphDuration = 2.4
     private(set) var liveDuration = 5.0
 
-    /// What slams down, one per world: Kenney models (CC0) rendered to PNG.
-    static let crates = ["ItemCrate", "ItemCrateStrong", "GiftCubeB", "IceBlock", "SpaceCrate"]
+    /// What slams down, one per world: our own 3D models rendered to PNG.
+    static let crates = ["Crate", "Drum", "GiftBox", "IceBlock", "Speaker"]
 
     /// One slam: when it lands (in beats; x.5 is off the beat) and which lanes it fills.
     private struct Slam { let at: Double; let lanes: [Int] }
@@ -1694,12 +1693,12 @@ final class RhythmDodgeMode: GameMode {
 
 // MARK: - Boss Battle
 
-/// The boss of each world: Kenney models (CC0) rendered to PNG.
+/// The boss of each world: our own 3D models rendered to PNG.
 enum BossLook: Int, CaseIterable {
-    case ghost, skeleton, zombie, vampire, ufo
+    case durian, chili, cloud, ghost, dragon
 
-    var sprite: String { ["SpookyGhost", "SpookySkeleton", "SpookyZombie", "SpookyVampire", "SpaceUfoD"][rawValue] }
-    var name: String { ["Ghost", "Skeleton", "Zombie", "Vampire", "UFO"][rawValue] }
+    var sprite: String { ["BossDurian", "BossChili", "BossCloud", "BossGhost", "BossDragon"][rawValue] }
+    var name: String { ["King Durian", "Chili Chief", "Thunder Cloud", "Lantern Ghost", "Lion Dragon"][rawValue] }
 }
 
 final class BossBattleMode: GameMode {
@@ -1712,7 +1711,7 @@ final class BossBattleMode: GameMode {
     private var hp: Double = 10
     private var maxHP: Double = 10
     private var bossNumber = 0
-    private var look = BossLook.ghost
+    private var look = BossLook.durian
     private var bossAt = CGPoint(x: 0.5, y: 0.15)
     private var bossSize: CGFloat = 0.25
     private var spots: [WeakSpot] = []

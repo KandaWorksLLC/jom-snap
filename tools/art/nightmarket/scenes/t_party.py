@@ -1,0 +1,2 @@
+mini();make('tiger','up','up',True,(0,-.35,.11),0,1.2);make('orang','up','down',True,(-.85,0,.11),12,1.05);make('hornbill','down','up',True,(.85,0,.11),-12,1.05)
+confetti(110,(-1.8,.35,.9),(1.8,1.2,2.1),2,.06);tcam(.78)

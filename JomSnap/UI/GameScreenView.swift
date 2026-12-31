@@ -18,6 +18,7 @@ struct GameScreenView: View {
                 GeometryReader { geo in
                     GameCanvas(engine: engine, size: geo.size, boost: boost, onPlayers: onPlayers, onGallery: onGallery)
                         .environment(\.topCutout, isTV ? 0 : safe.safeAreaInsets.top)
+                        .environment(\.sideCutout, isTV ? 0 : max(safe.safeAreaInsets.leading, safe.safeAreaInsets.trailing))
                         .onAppear { reportAspect(geo.size) }
                         .onChange(of: geo.size) { _, s in reportAspect(s) }
                         .onChange(of: engine.tvConnected) { _, _ in reportAspect(geo.size) }
@@ -43,6 +44,7 @@ struct GameCanvas: View {
     var boost: CGFloat = 1
     var onPlayers: (() -> Void)?
     var onGallery: (() -> Void)?
+    @Environment(\.sideCutout) private var side
 
     private var portrait: Bool { size.height > size.width }
     /// UI scale so text and panels fit whatever the screen shape is (designed at 1280×720, or 760×1280 upright).
@@ -64,28 +66,42 @@ struct GameCanvas: View {
         let vw = min(1, size.width / w.width), vh = min(1, size.height / w.height)
         return CGRect(x: (1 - vw) / 2, y: (1 - vh) / 2, width: vw, height: vh)
     }
+    private var showsRoom: Bool { [Phase.identify, .telegraph, .live, .snapshot, .reveal].contains(engine.phase) }
     private var frozen: Bool { engine.phase == .snapshot || engine.phase == .reveal }
 
     var body: some View {
         ZStack {
-            ZStack {
+            // The menus and the winner screen have scenes of their own (see phaseOverlay).
+            if showsRoom { ZStack {
                 background
-                shapesLayer
-                overlayCanvas
-                lightning
-                PlayerTagsLayer(engine: engine, size: world, scale: scale)
+                if engine.mode.kind == .tugOfWar && !frozen {
+                    // The calls matter most here, so they go over everything.
+                    overlayCanvas
+                    tags
+                    shapesLayer
+                } else if frozen || engine.mode.kind == .holeInWall {
+                    // The lines have to show on the wall, and the points touched on top of what touched them.
+                    shapesLayer
+                    overlayCanvas
+                    lightning
+                    tags
+                } else {
+                    overlayCanvas
+                    shapesLayer
+                    tags
+                }
                 if engine.phase == .reveal, let snap = engine.snapshot { revealLabels(snap) }
             }
             .frame(width: world.width, height: world.height)
             .environment(\.visibleWorld, visibleWorld)
+            .environment(\.inGameWorld, (frozen ? engine.snapshot?.cutout : engine.cutout) != nil)
             .position(x: size.width / 2, y: size.height / 2)
             .frame(width: size.width, height: size.height)
-            .clipped()
+            .clipped() }
             // Statue Tag: a green border while everyone dances, red while a watcher looks.
             if let freezing = engine.mode.freezing, engine.phase == .telegraph || engine.phase == .live {
-                let c = freezing ? Color(red: 1, green: 0.23, blue: 0.3) : Color(red: 0.2, green: 0.9, blue: 0.45)
-                Rectangle().strokeBorder(c, lineWidth: 18 * scale)
-                    .shadow(color: c, radius: 30 * scale)
+                let c = freezing ? Theme.red : Theme.green
+                Rectangle().strokeBorder(c, lineWidth: 14 * scale)
                     .allowsHitTesting(false)
             }
             hud
@@ -95,11 +111,7 @@ struct GameCanvas: View {
             if engine.isPaused { PausedOverlay(by: engine.pausedBy, scale: scale) }
             snapFlash
             if let toast = engine.toast {
-                Text(toast)
-                    .font(.system(size: 34 * scale, weight: .heavy, design: .rounded))
-                    .padding(.horizontal, 24 * scale).padding(.vertical, 12 * scale)
-                    .background(Capsule().fill(Color.black.opacity(0.7)))
-                    .foregroundStyle(.white)
+                PillBanner(text: toast, size: 30 * scale, tone: .ink)
                     .frame(maxHeight: .infinity, alignment: .bottom)
                     .padding(.bottom, 30 * scale)
             }
@@ -109,6 +121,8 @@ struct GameCanvas: View {
         .onAppear { if engine.portraitLayout != portrait { engine.portraitLayout = portrait } }
         .onChange(of: portrait) { _, p in engine.portraitLayout = p }
     }
+
+    private var tags: some View { PlayerTagsLayer(engine: engine, size: world, scale: scale) }
 
     /// The SNAP! moment on the whole screen: the camera shutter, or Boss Battle's lightning flash.
     @ViewBuilder private var snapFlash: some View {
@@ -131,19 +145,15 @@ struct GameCanvas: View {
         }
     }
 
+    /// The room, or the night market with the players in it. "Who's playing?" always shows the room, so people can
+    /// see who is found and who is only watching.
     @ViewBuilder private var background: some View {
-        if let img = (frozen ? engine.snapshot?.image : nil) ?? engine.liveFrame {
-            Image(decorative: img, scale: 1)
-                .resizable()
-                .aspectRatio(contentMode: .fill)
-                .frame(width: world.width, height: world.height)
-                .clipped()
-                // The results screen keeps the camera bright, like staging, so everyone sees themselves.
-                .overlay(Color.black.opacity([Phase.scoreboard, .modeIntro].contains(engine.phase) ? 0.5
-                                             : (engine.phase == .results ? 0.15 : 0.05)))
+        if let snap = engine.snapshot, frozen {
+            PlayScene(image: snap.image, cutout: snap.cutout, world: snap.world, size: world)
+        } else if let img = engine.liveFrame {
+            PlayScene(image: img, cutout: engine.phase == .identify ? nil : engine.cutout, world: engine.worldArt, size: world)
         } else {
-            LinearGradient(colors: [Color(red: 1, green: 0.25, blue: 0.55), Color(red: 1, green: 0.62, blue: 0.15)],
-                           startPoint: .top, endPoint: .bottom)
+            Backdrop(name: engine.worldArt, size: world)
         }
     }
 
@@ -187,15 +197,21 @@ struct GameCanvas: View {
             return engine.players.compactMap { p in
                 p.pose.map { Bones(pose: $0, color: p.profileID != nil ? p.color : Color.white.opacity(0.6), width: 3, outline: outline(engine, p.id, $0)) }
             }
-        case .setup, .results:
-            return engine.players.compactMap { p in p.pose.map { Bones(pose: $0, color: p.color, width: 3, outline: outline(engine, p.id, $0)) } }
         case .telegraph, .live:
-            return engine.activePlayers.compactMap { p in p.pose.map { Bones(pose: $0, color: p.color, width: 4, outline: outline(engine, p.id, $0)) } }
+            return engine.activePlayers.compactMap { p in
+                p.pose.map { pose in
+                    // In the game world the line comes with the cut-out players, so the two always fit together.
+                    let cut = engine.cutout?.outlines[p.id]?.loops
+                    return Bones(pose: pose, color: TugTeams.color(p.id, engine.items) ?? p.color, width: 4,
+                                 outline: cut ?? outline(engine, p.id, pose))
+                }
+            }
         case .snapshot, .reveal:
             guard let snap = engine.snapshot else { return [] }
             return snap.poses.map { e in
                 let r = snap.results[e.key]
-                return Bones(pose: e.value, color: PlayerPalette.color(e.key), width: 3, outline: snap.outlines[e.key]?.loops ?? [],
+                return Bones(pose: e.value, color: TugTeams.color(e.key, snap.items) ?? PlayerPalette.color(e.key), width: 3,
+                             outline: (snap.cutout?.outlines[e.key] ?? snap.outlines[e.key])?.loops ?? [],
                              good: r?.goodPoints ?? [], hit: r?.hitPoints ?? [])
             }
         default:
@@ -216,14 +232,15 @@ struct GameCanvas: View {
                     if b.outline.isEmpty {
                         SceneDrawer.drawSkeleton(b.pose, color: b.color, lineWidth: b.width, in: &ctx, size: sz)
                     } else {
+                        // Faint: Kelvin asked for the body line as well as the skeleton (2026-12-30).
                         ctx.drawLayer { layer in
-                            layer.opacity = 0.4
-                            SceneDrawer.drawSkeleton(b.pose, color: b.color, lineWidth: b.width * 0.75, in: &layer, size: sz)
+                            layer.opacity = 0.35
+                            SceneDrawer.drawSkeleton(b.pose, color: .white, lineWidth: b.width * 0.7, in: &layer, size: sz)
                         }
-                        SceneDrawer.drawOutline(b.outline, color: b.color, lineWidth: max(3, sz.height / 170), in: &ctx, size: sz)
+                        SceneDrawer.drawOutline(b.outline, color: b.color, lineWidth: max(4, sz.height / 120), in: &ctx, size: sz)
                     }
-                    SceneDrawer.drawGlows(b.good, color: .green, radius: 9, in: &ctx, size: sz)
-                    SceneDrawer.drawGlows(b.hit, color: .red, radius: 15, in: &ctx, size: sz)
+                    SceneDrawer.drawGlows(b.good, color: Theme.green, radius: 9, in: &ctx, size: sz)
+                    SceneDrawer.drawGlows(b.hit, color: Theme.red, radius: 15, in: &ctx, size: sz)
                 }
             }
         }
@@ -238,48 +255,48 @@ struct GameCanvas: View {
         return ZStack {
             ForEach(ids, id: \.self) { id in
                 if let r = snap.results[id], let head = snap.poses[id]?.head {
-                    RevealLabel(result: r, scale: scale)
+                    RevealLabel(result: r, slot: id, scale: scale)
                         .scaleEffect(pop)
-                        .position(revealPoint(head, rise: rise))
+                        .position(revealPoint(head, pose: snap.poses[id], rise: rise))
                 }
             }
         }
         .frame(width: world.width, height: world.height)
     }
 
-    /// Where a player's points float: above their head, kept on screen.
-    private func revealPoint(_ head: CGPoint, rise: CGFloat) -> CGPoint {
-        let x = head.x * world.width
-        let y = max(60 * scale, head.y * world.height - 90 * scale) - rise
-        return CGPoint(x: x, y: y)
+    /// Where a player's points float: above their head, or on the chest when they are too tall for that.
+    private func revealPoint(_ head: CGPoint, pose: Pose?, rise: CGFloat) -> CGPoint {
+        let v = visibleWorld
+        let left = v.minX * world.width + 90 * scale, right = max(left, v.maxX * world.width - 90 * scale)
+        // Below the score chips, which stay at the top.
+        let top = v.minY * world.height + (portrait ? 270 : 160) * scale
+        let over = head.y * world.height - 110 * scale
+        let y = over < top ? badgeY(head, pose) * world.height + 60 * scale - rise : max(top, over - rise)
+        return CGPoint(x: min(max(head.x * world.width, left), right), y: y)
     }
 
     // MARK: HUD
 
-    private var topBarLayout: AnyLayout {
-        portrait ? AnyLayout(VStackLayout(spacing: 10 * scale)) : AnyLayout(HStackLayout(alignment: .top))
-    }
-
     @ViewBuilder private var hud: some View {
         if [Phase.telegraph, .live, .snapshot, .reveal].contains(engine.phase) {
-            VStack(spacing: 0) {
+            ZStack(alignment: .top) {
                 topBar
                 if !engine.banner.isEmpty && !bannerDone {
-                    PillBanner(text: engine.banner, size: (engine.phase == .live ? 64 : 38) * scale,
-                               fill: engine.phase == .live ? LinearGradient(colors: engine.mode.kind.colors, startPoint: .leading, endPoint: .trailing) : Theme.sky)
-                        // Pulses up to full size and no further, and stays straight, so the text stays sharp.
-                        .scaleEffect(engine.phase == .live ? 0.95 + 0.05 * CGFloat(sin(engine.elapsed * 9)) : 1)
-                        .padding(.top, 10 * scale)
+                    PillBanner(text: engine.banner, size: (engine.phase == .live ? 54 : 40) * scale,
+                               tone: engine.phase == .live ? .red : .white)
+                        .padding(.top, (portrait ? 190 : 118) * scale)
+                        .padding(.horizontal, 40 * scale)
                         .id(engine.banner)
                         .transition(.scale(scale: 0.3).combined(with: .opacity))
                 }
-                Spacer()
                 // Getting ready: a bar fills up. Statue Tag has none: the watchers turning are the only warning.
                 if engine.phase == .telegraph && engine.mode.freezing == nil {
-                    ChunkyBar(value: engine.progress, width: 460 * scale, height: 30 * scale)
-                        .padding(.bottom, 36 * scale)
+                    ChunkyBar(value: engine.progress, width: 420 * scale, height: 28 * scale)
+                        .frame(maxHeight: .infinity, alignment: .bottom)
+                        .padding(.bottom, 44 * scale)
                 }
             }
+            .frame(width: size.width, height: size.height, alignment: .top)
             .animation(Theme.bounce, value: engine.banner)
         }
     }
@@ -290,46 +307,67 @@ struct GameCanvas: View {
     /// Grab) clear it sooner.
     private var bannerDone: Bool {
         guard engine.phase == .live else { return false }
+        // Tug of War's calls are in the middle of the screen, where the banner goes.
+        if engine.mode.kind == .tugOfWar { return true }
         return engine.clock - engine.bannerAt > (engine.mode.quietLiveHUD ? 1.2 : 2.0)
     }
 
-    private var topBar: some View {
-        topBarLayout {
-            modeCard
-            if !portrait { Spacer() }
-            scoreChips
+    @ViewBuilder private var topBar: some View {
+        let top = (portrait ? 76 : 28) * scale
+        if engine.mode.kind == .tugOfWar, let teams = TugTeams(engine) {
+            HStack(alignment: .top) {
+                TugTeamPill(team: teams.left, name: "Blue", color: TugTeams.blue, trailing: false, scale: scale)
+                Spacer(minLength: 0)
+                TugTeamPill(team: teams.right, name: "Red", color: TugTeams.red, trailing: true, scale: scale)
+            }
+            .padding(.horizontal, max(30 * scale, side + 6)).padding(.top, top)
+        } else if portrait {
+            VStack(spacing: 14 * scale) { modeCard; scoreChips }
+                .frame(maxWidth: .infinity)
+                .padding(.top, top)
+        } else {
+            HStack(alignment: .top) {
+                modeCard
+                Spacer(minLength: 0)
+                scoreChips
+            }
+            .padding(.horizontal, max(30 * scale, side + 6)).padding(.top, top)
         }
-        .padding(.horizontal, 28 * scale).padding(.top, 16 * scale)
     }
 
+    /// The game's name and the match as a row of dots: filled for rounds played, long and red for this one.
     private var modeCard: some View {
-        HStack(spacing: 10 * scale) {
-            Image(systemName: engine.mode.kind.symbol)
-                .font(.system(size: 22 * scale, weight: .bold))
-                .foregroundStyle(.white)
-                .frame(width: 42 * scale, height: 42 * scale)
-                .background(Circle().fill(LinearGradient(colors: engine.mode.kind.colors, startPoint: .top, endPoint: .bottom)))
-            VStack(alignment: .leading, spacing: 0) {
-                Text(engine.modeTitle).font(Theme.font(20 * scale, .black))
-                Text("Round \(engine.round + 1) of \(engine.totalRounds)").font(Theme.font(15 * scale, .bold)).opacity(0.7)
+        HStack(spacing: 16 * scale) {
+            Text(engine.mode.kind.title)
+                .font(Theme.font(25 * scale, .black)).foregroundStyle(Theme.ink)
+                .lineLimit(1).fixedSize()
+            HStack(spacing: 6 * scale) {
+                ForEach(0..<max(1, engine.totalRounds), id: \.self) { k in
+                    Capsule()
+                        .fill(k == engine.round ? Theme.red : (k < engine.round ? Theme.ink : Theme.track))
+                        .frame(width: (k == engine.round ? 26 : 13) * scale, height: 13 * scale)
+                }
             }
-            .foregroundStyle(Theme.navy)
         }
-        .padding(.leading, 6 * scale).padding(.trailing, 18 * scale).padding(.vertical, 6 * scale)
-        .partyCard(radius: 30 * scale, scale: scale)
+        .padding(.horizontal, 22 * scale)
+        .frame(height: 58 * scale)
+        .panel(radius: 29 * scale, depth: 7 * scale)
+        .accessibilityLabel("Round \(engine.round + 1) of \(engine.totalRounds)")
     }
 
     private var scoreChips: some View {
-        HStack(spacing: 8 * scale) {
+        HStack(spacing: 11 * scale) {
             ForEach(engine.players) { p in
-                HStack(spacing: 6 * scale) {
-                    AvatarView(player: p, size: 40 * scale)
-                    Text("\(p.score)").font(Theme.font(24 * scale, .black)).foregroundStyle(Theme.navy)
+                HStack(spacing: 9 * scale) {
+                    BuddyView(slot: p.slot, size: 48 * scale, border: false)
+                    Text("\(p.score)").font(Theme.font(33 * scale, .black)).foregroundStyle(Theme.ink)
                         .contentTransition(.numericText())
+                        .animation(Theme.bounce, value: p.score)
                 }
-                .padding(.leading, 4 * scale).padding(.trailing, 12 * scale).padding(.vertical, 4 * scale)
-                .partyCard(p.color, radius: 26 * scale, scale: scale * 0.6)
-                .opacity(p.isAway ? 0.45 : 1)
+                .padding(.leading, 5 * scale).padding(.trailing, 18 * scale)
+                .frame(height: 58 * scale)
+                .panel(radius: 29 * scale, depth: 7 * scale)
+                .opacity(p.isAway ? 0.5 : 1)
             }
         }
     }
@@ -344,6 +382,7 @@ struct GameCanvas: View {
                             text: "Jom Snap! needs the camera to see players. Turn it on in Settings > Privacy & Security > Camera > Jom Snap!.")
             case .title:
                 TitleOverlay(engine: engine, scale: scale, size: size, onPlayers: onPlayers, onGallery: onGallery)
+                    .environment(\.portraitLayout, portrait)
             case .identify:
                 IdentifyOverlay(engine: engine, scale: scale, size: size, onPlayers: onPlayers)
             case .setup:
@@ -351,42 +390,26 @@ struct GameCanvas: View {
             case .modeIntro:
                 ModeIntroCard(engine: engine, scale: scale, size: size)
             case .scoreboard:
-                ScoreboardOverlay(engine: engine, scale: scale, maxWidth: size.width * 0.94, title: "Round \(engine.round + 1) of \(engine.totalRounds)")
+                ScoreboardOverlay(engine: engine, scale: scale, size: size)
             case .results:
                 ResultsOverlay(engine: engine, scale: scale, size: size)
             default:
                 EmptyView()
             }
         }
-        .transition(.scale(scale: 0.85).combined(with: .opacity))
+        .transition(.opacity)
         .animation(Theme.bounce, value: engine.phase)
     }
 }
 
 // MARK: - Pieces
 
+/// A player in the game: their animal buddy on their color.
 struct AvatarView: View {
     let player: Player
     let size: CGFloat
 
-    var body: some View {
-        ZStack {
-            Circle().fill(player.color.opacity(0.35))
-            // A face picture under 128 px would show as a blur on the TV; the colour and initial are crisper.
-            if let a = player.avatar, a.width >= 128 {
-                Image(decorative: a, scale: 1).resizable().interpolation(.high).scaledToFill()
-            } else {
-                Text(player.avatar == nil ? player.name : String(player.name.prefix(1)))
-                    .font(.system(size: size * (player.avatar == nil ? 0.36 : 0.5), weight: .black, design: .rounded))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.5)
-            }
-        }
-        .frame(width: size, height: size)
-        .clipShape(Circle())
-        .overlay(Circle().stroke(player.color, lineWidth: max(2, size * 0.07)))
-    }
+    var body: some View { BuddyView(slot: player.slot, size: size) }
 }
 
 /// A frozen snapshot with its shapes and hit glows, for the gallery and for saving to Photos.
@@ -394,44 +417,62 @@ struct SnapshotCard: View {
     let snapshot: Snapshot
     let players: [Player]
     let settings: GameSettings
+    /// The points over each head and the game's name in the corner. The points screen has its own.
+    var labels = true
 
     var body: some View {
         GeometryReader { g in
+            let u = g.size.height / 720
             ZStack(alignment: .bottomLeading) {
-                Image(decorative: snapshot.image, scale: 1).resizable().aspectRatio(contentMode: .fill)
-                    .frame(width: g.size.width, height: g.size.height).clipped()
-                ShapesLayer(items: snapshot.items, size: g.size, scale: g.size.height / 720, time: 0, frozen: true)
+                PlayScene(image: snapshot.image, cutout: snapshot.cutout, world: snapshot.world, size: g.size)
+                ShapesLayer(items: snapshot.items, size: g.size, scale: u, time: 0, frozen: true)
+                    .environment(\.inGameWorld, snapshot.cutout != nil)
                 Canvas { ctx, sz in
                     for (id, pose) in snapshot.poses {
-                        let line = snapshot.outlines[id]?.loops ?? []
-                        ctx.drawLayer { layer in
-                            layer.opacity = line.isEmpty ? 1 : 0.4
-                            SceneDrawer.drawSkeleton(pose, color: PlayerPalette.color(id), lineWidth: max(1.5, sz.height / 240), in: &layer, size: sz)
+                        let line = (snapshot.cutout?.outlines[id] ?? snapshot.outlines[id])?.loops ?? []
+                        let color = TugTeams.color(id, snapshot.items) ?? PlayerPalette.color(id)
+                        if line.isEmpty {
+                            SceneDrawer.drawSkeleton(pose, color: color, lineWidth: max(1.5, sz.height / 240), in: &ctx, size: sz)
                         }
-                        SceneDrawer.drawOutline(line, color: PlayerPalette.color(id), lineWidth: max(2, sz.height / 170), in: &ctx, size: sz)
+                        SceneDrawer.drawOutline(line, color: color, lineWidth: max(2, sz.height / 120), in: &ctx, size: sz)
                         if let r = snapshot.results[id] {
-                            SceneDrawer.drawGlows(r.goodPoints, color: .green, radius: sz.height / 80, in: &ctx, size: sz)
-                            SceneDrawer.drawGlows(r.hitPoints, color: .red, radius: sz.height / 48, in: &ctx, size: sz)
+                            SceneDrawer.drawGlows(r.goodPoints, color: Theme.green, radius: sz.height / 80, in: &ctx, size: sz)
+                            SceneDrawer.drawGlows(r.hitPoints, color: Theme.red, radius: sz.height / 48, in: &ctx, size: sz)
                         }
                     }
                 }
-                ForEach(Array(snapshot.results.keys.sorted()), id: \.self) { id in
-                    if let r = snapshot.results[id], let head = snapshot.poses[id]?.head {
-                        Text(r.total > 0 ? "+\(r.total)" : "\(r.total)")
-                            .font(.system(size: g.size.height / 11, weight: .black, design: .rounded))
-                            .foregroundStyle(r.total >= 0 ? Color.green : Color.red)
-                            .shadow(color: .black, radius: 3)
-                            .position(x: head.x * g.size.width, y: max(g.size.height / 12, head.y * g.size.height - g.size.height / 9))
+                if labels {
+                    ForEach(Array(snapshot.results.keys.sorted()), id: \.self) { id in
+                        if let r = snapshot.results[id], let pose = snapshot.poses[id], let head = pose.head {
+                            let over = head.y * g.size.height - 100 * u
+                            PointsPop(points: r.total, slot: id, size: 44 * u)
+                                .position(x: head.x * g.size.width, y: over < 34 * u ? badgeY(head, pose) * g.size.height : over)
+                        }
                     }
+                    PillBanner(text: "Jom Snap! · \(snapshot.title)", size: 24 * u)
+                        .padding(18 * u)
                 }
-                Text("Jom Snap! · \(snapshot.title)")
-                    .font(.system(size: g.size.height / 26, weight: .heavy, design: .rounded))
-                    .foregroundStyle(.white)
-                    .padding(g.size.height / 60)
-                    .background(Color.black.opacity(0.5))
             }
         }
         .aspectRatio(CGFloat(snapshot.image.width) / CGFloat(max(1, snapshot.image.height)), contentMode: .fit)
+    }
+}
+
+/// Points popping up at a player: on their color when they gained, red when they lost.
+struct PointsPop: View {
+    let points: Int
+    let slot: Int
+    let size: CGFloat
+
+    var body: some View {
+        Text(ScoreboardOverlay.signed(points))
+            .font(Theme.font(size, .black))
+            .foregroundStyle(points < 0 ? Color.white : PlayerPalette.text(slot))
+            .padding(.horizontal, size * 0.42)
+            .frame(height: size * 1.24)
+            .panel(points < 0 ? Theme.red : PlayerPalette.color(slot), radius: size * 0.44, depth: size * 0.12)
+            .rotationEffect(.degrees(-5))
+            .fixedSize()
     }
 }
 
@@ -439,36 +480,39 @@ struct SnapshotCard: View {
 /// (Xcode 26) doesn't time out on one big expression.
 struct RevealLabel: View {
     let result: RoundResult
+    let slot: Int
     let scale: CGFloat
 
-    private var points: String { result.total > 0 ? "+\(result.total)" : "\(result.total)" }
-    private var color: Color { result.total >= 0 ? Theme.mint : Theme.coral }
-
     var body: some View {
-        VStack(spacing: 2 * scale) {
-            Text(points)
-                .font(Theme.font(70 * scale, .black))
-                .foregroundStyle(color)
-                .outlined(.white, width: 3 * scale)
+        VStack(spacing: 10 * scale) {
+            PointsPop(points: result.total, slot: slot, size: 58 * scale)
             Text(result.note)
-                .font(Theme.font(22 * scale, .heavy))
-                .foregroundStyle(Theme.navy)
-                .padding(.horizontal, 12 * scale)
-                .padding(.vertical, 4 * scale)
-                .background(Capsule().fill(Color.white))
+                .font(Theme.font(22 * scale, .black))
+                .foregroundStyle(Theme.ink)
+                .fixedSize()
+                .padding(.horizontal, 16 * scale)
+                .frame(height: 36 * scale)
+                .panel(radius: 18 * scale, depth: 4 * scale)
         }
     }
 }
 
-/// Each player's profile picture and name floating above their head, so everyone can see who is who.
+/// The middle of a player's chest (0...1): where a label goes when it doesn't fit over the head.
+private func badgeY(_ head: CGPoint, _ pose: Pose?) -> CGFloat {
+    let h = pose?.height ?? 0.5
+    return (pose?.shoulderMid?.y ?? head.y + 0.12 * h) + 0.13 * h
+}
+
+/// Each player's buddy and name floating above their head, so everyone can see who is who.
 struct PlayerTagsLayer: View {
     @ObservedObject var engine: GameEngine
     let size: CGSize
     let scale: CGFloat
     /// The part of the camera world on the screen.
     @Environment(\.visibleWorld) private var onScreen
+    @Environment(\.portraitLayout) private var portrait
 
-    private var visible: Bool { [Phase.identify, .setup, .modeIntro, .telegraph, .live, .results].contains(engine.phase) }
+    private var visible: Bool { [Phase.identify, .telegraph, .live].contains(engine.phase) }
 
     var body: some View {
         ZStack {
@@ -490,17 +534,16 @@ struct PlayerTagsLayer: View {
         if engine.phase == .identify {
             switch engine.seat(p) {
             case .found:
-                PlayerTag(player: p, found: true, scale: scale).opacity(0.85)
+                PlayerTag(player: p, scale: scale)
             case .extra:
                 PlayerTag(player: p, scale: scale).opacity(0.45)
             case .checking:
-                UnknownTag(text: "Checking...", scale: scale).opacity(0.8)
+                UnknownTag(text: "Looking...", scale: scale)
             case .unknown:
-                UnknownTag(text: "Not a player yet", scale: scale).opacity(0.8)
+                UnknownTag(text: "Watching", scale: scale)
             }
         } else {
             PlayerTag(player: p, tally: tally(p), scale: scale)
-                .opacity(engine.phase == .setup || engine.phase == .results ? 0.7 : 1)
         }
     }
 
@@ -514,88 +557,79 @@ struct PlayerTagsLayer: View {
         // Above the head by about a head's height, kept on the screen: a screen wider than the camera (the
         // phone, the Duo) crops the top of the camera world, and tags up there were cut off.
         let lift = max(70 * scale, (pose?.height ?? 0.5) * size.height * 0.16)
-        let top = onScreen.minY * size.height + 60 * scale
+        // Below the game's name and the scores while playing.
+        let bar: CGFloat = engine.phase == .identify ? 60 : (portrait ? 250 : 128)
+        let top = onScreen.minY * size.height + bar * scale
         let left = onScreen.minX * size.width + 50 * scale
         let right = max(left, onScreen.maxX * size.width - 50 * scale)
-        return CGPoint(x: min(max(head.x * size.width, left), right), y: max(top, head.y * size.height - lift))
+        // No room over a tall player's head: on the chest like a badge, never over the face.
+        var y = head.y * size.height - lift
+        if y < top { y = badgeY(head, pose) * size.height }
+        return CGPoint(x: min(max(head.x * size.width, left), right), y: max(top, y))
     }
 }
 
+/// A player's buddy and name on their color.
 /// No crown on the main player: kids took it for the winner (Kelvin, 2026-12-11).
 struct PlayerTag: View {
     let player: Player
-    /// On "Who's playing?": a green tick on the picture once the player is found.
-    var found = false
-    /// Round points so far, beside the picture, in games that score as they go.
+    /// Round points so far, beside the name, in games that score as they go.
     var tally: Int? = nil
     let scale: CGFloat
 
     var body: some View {
-        VStack(spacing: 2 * scale) {
-            AvatarView(player: player, size: 58 * scale)
-                .overlay(alignment: .bottomTrailing) {
-                    if found { FoundTick(size: 24 * scale).offset(x: 6 * scale, y: 2 * scale) }
-                }
-                .overlay(alignment: .trailing) {
-                    if let tally { tallyChip(tally).offset(x: 52 * scale) }
-                }
+        HStack(spacing: 8 * scale) {
+            BuddyView(slot: player.slot, size: 41 * scale)
             Text(player.name)
-                .font(Theme.font(17 * scale, .black))
-                .foregroundStyle(.white)
+                .font(Theme.font(24 * scale, .black))
                 .lineLimit(1)
-                .padding(.horizontal, 10 * scale)
-                .padding(.vertical, 2 * scale)
-                .background(Capsule().fill(player.color))
+            if let tally {
+                Text("\(tally)")
+                    .font(Theme.font(24 * scale, .black))
+                    .foregroundStyle(Theme.ink)
+                    .contentTransition(.numericText())
+                    .padding(.horizontal, 11 * scale)
+                    .frame(minWidth: 34 * scale, minHeight: 34 * scale)
+                    .background(Capsule().fill(Color.white))
+                    .animation(.spring(response: 0.3, dampingFraction: 0.6), value: tally)
+            }
         }
-        .shadow(color: Theme.navy.opacity(0.4), radius: 0, x: 0, y: 3 * scale)
-    }
-
-    private func tallyChip(_ n: Int) -> some View {
-        HStack(spacing: 3 * scale) {
-            Image(systemName: "star.fill").font(.system(size: 15 * scale, weight: .black)).foregroundStyle(Theme.sun)
-            Text("\(n)").font(Theme.font(22 * scale, .black)).foregroundStyle(Theme.navy)
-                .contentTransition(.numericText())
-        }
-        .padding(.horizontal, 9 * scale).padding(.vertical, 3 * scale)
-        .background(Capsule().fill(Color.white))
-        .overlay(Capsule().stroke(player.color, lineWidth: 3 * scale))
+        .foregroundStyle(PlayerPalette.text(player.slot))
+        .padding(.leading, 4 * scale)
+        .padding(.trailing, (tally == nil ? 17 : 8) * scale)
+        .frame(height: 49 * scale)
+        .background(Capsule().fill(player.color))
         .fixedSize()
-        .animation(.spring(response: 0.3, dampingFraction: 0.6), value: n)
     }
 }
 
-/// The green tick on a found player's picture ("Who's playing?").
+/// The green tick on a found player ("Who's playing?").
 struct FoundTick: View {
     let size: CGFloat
 
     var body: some View {
         Image(systemName: "checkmark")
-            .font(.system(size: size * 0.55, weight: .black))
+            .font(.system(size: size * 0.5, weight: .black))
             .foregroundStyle(.white)
             .frame(width: size, height: size)
-            .background(Circle().fill(Theme.mint))
-            .overlay(Circle().stroke(Color.white, lineWidth: max(1.5, size * 0.1)))
+            .background(Circle().fill(Theme.green))
     }
 }
 
 /// Over someone on "Who's playing?" who isn't a saved player (or whose face hasn't been seen clearly yet).
-/// Grey, so it never looks like a player.
+/// Plain white, so it never looks like a player.
 struct UnknownTag: View {
     let text: String
     let scale: CGFloat
 
     var body: some View {
-        VStack(spacing: 2 * scale) {
-            UnknownBubble(size: 58 * scale)
-            Text(text)
-                .font(Theme.font(15 * scale, .black))
-                .foregroundStyle(.white)
-                .lineLimit(1)
-                .padding(.horizontal, 10 * scale)
-                .padding(.vertical, 2 * scale)
-                .background(Capsule().fill(Color.gray.opacity(0.85)))
-        }
-        .shadow(color: Theme.navy.opacity(0.4), radius: 0, x: 0, y: 3 * scale)
+        Text(text)
+            .font(Theme.font(20 * scale, .heavy))
+            .foregroundStyle(Theme.soft)
+            .padding(.horizontal, 17 * scale)
+            .frame(height: 36 * scale)
+            .background(Capsule().fill(Color.white))
+            .fixedSize()
     }
 }
 
@@ -606,9 +640,8 @@ struct UnknownBubble: View {
     var body: some View {
         Text("?")
             .font(Theme.font(size * 0.58, .black))
-            .foregroundStyle(.white)
+            .foregroundStyle(Theme.soft)
             .frame(width: size, height: size)
-            .background(Circle().fill(Color.gray.opacity(0.55)))
-            .overlay(Circle().stroke(Color.white, lineWidth: max(2, size * 0.07)))
+            .background(Circle().fill(Theme.track))
     }
 }

@@ -1,34 +1,30 @@
 import SwiftUI
 
-// Every phone screen uses the game's own look (sky gradient, white cards with a colored lip, chunky
-// rounded type) instead of iOS lists and navigation bars. Kelvin asked for no iOS-style menus.
+// Every phone screen uses the game's own look (a pale page, white panels with a soft lip, one red button) instead of
+// iOS lists and navigation bars. Kelvin asked for no iOS-style menus.
 
 /// The phone screen. With a TV connected the phone is the remote; without one it shows the game.
 struct PhoneRootView: View {
     @ObservedObject var engine: GameEngine
     @State private var panel: PanelPage?
+    /// The TV went away in the middle of a round, so the game was paused.
+    @State private var lostTV = false
+
+    private var remote: Bool { engine.tvConnected && !engine.settings.tabletop }
 
     var body: some View {
         ZStack {
-            if engine.tvConnected && !engine.settings.tabletop {
-                // The TV shows the game. Keep the phone dark (saves battery and heat); tap for controls.
-                Color.black.ignoresSafeArea()
-                VStack(spacing: 8) {
-                    Image(systemName: "tv").font(.system(size: 28))
-                    Text("Playing on TV · tap for controls").font(Theme.font(15, .bold))
-                }
-                .foregroundStyle(Color.white.opacity(0.25))
-                .contentShape(Rectangle())
-                .onTapGesture { panel = .home }
-                .onAppear { ScreenDimmer.dim() }
-                .onDisappear { ScreenDimmer.restore() }
+            if remote {
+                RemoteScreen(engine: engine) { panel = $0 }
             } else {
                 GameScreenView(engine: engine, isTV: false, boost: engine.settings.tabletop ? 1.25 : 1,
                                onPlayers: { panel = .players }, onGallery: { panel = .gallery })
-                GearButton { panel = engine.phase == .title || engine.phase == .setup ? .settings : .home }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-                    .padding(.top, 14)
+                GearButton { panel = engine.phase == .title ? .settings : .home }
+                    // The scores are at the top while playing, so the button moves to the bottom corner.
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: engine.phase.inRound && engine.phase != .modeIntro && engine.phase != .scoreboard ? .bottomTrailing : .topTrailing)
+                    .padding(.vertical, 14)
                     .padding(.trailing, 20)
+                if lostTV && engine.isPaused { lostCard }
             }
             if let page = panel {
                 PanelHost(engine: engine, start: page) { panel = nil }
@@ -41,28 +37,51 @@ struct PhoneRootView: View {
         .onAppear { if let p = ScreenshotDemo.panel { panel = p } }
         .modifier(DemoAspect())
         #endif
-        .onChange(of: panel) { _, now in
-            // Dim again when the controls close while the TV is playing.
-            if now == nil && engine.tvConnected && !engine.settings.tabletop { ScreenDimmer.dim() }
+        .onChange(of: engine.tvConnected) { _, now in
+            if now {
+                lostTV = false
+            } else if engine.phase.inRound {
+                if !engine.isPaused { engine.togglePause() }
+                lostTV = true
+            }
         }
         .persistentSystemOverlays(.hidden)
+    }
+
+    private var lostCard: some View {
+        VStack(spacing: 14) {
+            Text("The TV disconnected").font(Theme.font(26, .black)).foregroundStyle(Theme.ink)
+            Text("Your game is paused. Connect the TV again, or carry on here.")
+                .font(Theme.font(17)).foregroundStyle(Theme.soft)
+                .multilineTextAlignment(.center)
+            ThemeButton(title: "Carry on here", symbol: "play.fill", look: .main) {
+                lostTV = false
+                if engine.isPaused { engine.togglePause() }
+            }
+        }
+        .padding(24)
+        .frame(maxWidth: 380)
+        .panel(radius: 34, depth: 7)
+        .padding(20)
     }
 }
 
 /// Round white gear button, the same everywhere.
 struct GearButton: View {
     var symbol = "gearshape.fill"
+    var label = "Settings"
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: 24, weight: .black))
-                .foregroundStyle(Theme.navy)
+                .font(.system(size: 23, weight: .black))
+                .foregroundStyle(Theme.ink)
                 .frame(width: 54, height: 54)
-                .background(Circle().fill(Color.white).shadow(color: Theme.navy.opacity(0.4), radius: 0, x: 0, y: 5))
+                .panel(radius: 27, depth: 5)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressButtonStyle())
+        .accessibilityLabel(label)
     }
 }
 
@@ -70,10 +89,11 @@ struct GearButton: View {
 enum ScreenDimmer {
     private static var saved: CGFloat?
 
+    /// Dim, never black: whoever holds the phone can still find Pause at a glance.
     static func dim() {
-        guard saved == nil, let screen = phoneScreen else { return }
+        guard saved == nil, let screen = phoneScreen, screen.brightness > 0.15 else { return }
         saved = screen.brightness
-        screen.brightness = 0.02
+        screen.brightness = 0.15
     }
 
     static func restore() {
@@ -88,10 +108,42 @@ enum ScreenDimmer {
     }
 }
 
+/// The phone while the TV plays: everything needed to run the game, without going back to the TV or restarting
+/// AirPlay (Kelvin, 2026-12-30: "a simple control screen on the phone"). It dims a little while after the last touch
+/// during a round, to save battery and heat, and lights up again at the next one.
+struct RemoteScreen: View {
+    @ObservedObject var engine: GameEngine
+    let open: (PanelPage) -> Void
+    /// Counts touches, so the wait for dimming starts again after each.
+    @State private var touches = 0
+
+    private struct Wait: Equatable, Hashable {
+        let touches: Int
+        let playing: Bool
+    }
+
+    var body: some View {
+        ThemeScreen(title: nil) {
+            RemotePanel(engine: engine, push: { ScreenDimmer.restore(); open($0) }, close: {})
+        }
+        .simultaneousGesture(TapGesture().onEnded {
+            ScreenDimmer.restore()
+            touches += 1
+        })
+        .task(id: Wait(touches: touches, playing: engine.phase.inRound && !engine.isPaused)) {
+            ScreenDimmer.restore()
+            guard engine.phase.inRound, !engine.isPaused else { return }
+            try? await Task.sleep(nanoseconds: 12_000_000_000)
+            if !Task.isCancelled { ScreenDimmer.dim() }
+        }
+        .onDisappear { ScreenDimmer.restore() }
+    }
+}
+
 // MARK: - Panel pages (our own simple navigation, no iOS navigation bar)
 
 enum PanelPage: Hashable {
-    case home, settings, players, newPlayer, editPlayer(UUID), retake(UUID), gallery, snapshot(UUID)
+    case home, settings, players, newPlayer, editPlayer(UUID), retake(UUID), gallery, snapshot(UUID), fixPlayer(Int)
 }
 
 struct PanelHost: View {
@@ -140,12 +192,13 @@ struct PanelHost: View {
         case .retake: return "New photo"
         case .gallery: return "Snapshots"
         case .snapshot: return "Snapshot"
+        case .fixPlayer: return "Find a player"
         }
     }
 
     @ViewBuilder private func content(_ p: PanelPage) -> some View {
         switch p {
-        case .home: HomePanel(engine: engine, push: push, close: close)
+        case .home: RemotePanel(engine: engine, push: push, close: close)
         case .settings: SettingsPanel(engine: engine, push: push, close: close)
         case .players: PlayersPanel(engine: engine, push: push)
         case .newPlayer: CapturePanel(engine: engine, retakeID: nil, done: pop)
@@ -153,15 +206,17 @@ struct PanelHost: View {
         case let .retake(id): CapturePanel(engine: engine, retakeID: id, done: pop)
         case .gallery: GalleryPanel(picking: picking, push: push)
         case let .snapshot(id): SnapshotPanel(snapID: id, done: pop)
+        case let .fixPlayer(id): FixPlayerPanel(engine: engine, playerID: id, done: pop)
         }
     }
 }
 
 // MARK: - Themed building blocks
 
-/// Full-screen page: sky gradient, a big outlined title, round back and close buttons.
+/// A full-screen page: a title at the left with a round back button, a close button at the right.
 struct ThemeScreen<Content: View>: View {
-    let title: String
+    /// Nil: no header at all.
+    let title: String?
     var back: (() -> Void)?
     var close: (() -> Void)?
     /// Stays at the bottom while the page scrolls.
@@ -178,33 +233,27 @@ struct ThemeScreen<Content: View>: View {
 
     var body: some View {
         ZStack {
-            Theme.sky.ignoresSafeArea()
+            Theme.page.ignoresSafeArea()
             VStack(spacing: 0) {
-                HStack {
-                    if let back {
-                        GearButton(symbol: "arrowtriangle.backward.fill", action: back)
-                    } else {
-                        Color.clear.frame(width: 54, height: 54)
+                if let title {
+                    HStack(spacing: 14) {
+                        if let back { GearButton(symbol: "chevron.left", label: "Back", action: back) }
+                        Text(title)
+                            .font(Theme.font(33, .black)).foregroundStyle(Theme.ink)
+                            .lineLimit(1).minimumScaleFactor(0.6)
+                        Spacer(minLength: 0)
+                        if let close { GearButton(symbol: "xmark", label: "Close", action: close) }
                     }
-                    Spacer()
-                    Text(title)
-                        .font(Theme.font(34, .black)).foregroundStyle(.white)
-                        .outlined(Theme.navy, width: 2.5)
-                        .lineLimit(1).minimumScaleFactor(0.6)
-                    Spacer()
-                    if let close {
-                        GearButton(symbol: "xmark", action: close)
-                    } else {
-                        Color.clear.frame(width: 54, height: 54)
-                    }
+                    .frame(minHeight: 60)
+                    .padding(.horizontal, 20)
+                    .padding(.top, 10)
+                    .padding(.bottom, 6)
+                    .frame(maxWidth: 720)
                 }
-                .padding(.horizontal, 18)
-                .padding(.top, 12)
-                .padding(.bottom, 8)
                 ScrollView {
-                    VStack(spacing: 30) { content() }
-                        .padding(.horizontal, 16)
-                        .padding(.top, 22)
+                    VStack(spacing: 22) { content() }
+                        .padding(.horizontal, 18)
+                        .padding(.top, 14)
                         .padding(.bottom, 40)
                         .frame(maxWidth: 720)
                         .frame(maxWidth: .infinity)
@@ -216,58 +265,43 @@ struct ThemeScreen<Content: View>: View {
     }
 }
 
-/// White card with a colored lip and a pill title sitting on its top edge.
+/// A heading with a white panel under it.
 struct ThemeCard<Content: View>: View {
     let title: String
-    var color: Color = Theme.coral
     @ViewBuilder let content: () -> Content
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) { content() }
-            .padding(.horizontal, 18).padding(.top, 22).padding(.bottom, 8)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 26).fill(Color.white).shadow(color: color, radius: 0, x: 0, y: 7))
-            .overlay(alignment: .topLeading) {
-                Text(title)
-                    .font(Theme.font(18, .black)).foregroundStyle(.white)
-                    .outlined(Theme.navy.opacity(0.5), width: 1)
-                    .padding(.horizontal, 14).padding(.vertical, 4)
-                    .background(Capsule().fill(color).overlay(Capsule().stroke(Color.white, lineWidth: 3)))
-                    .offset(x: 14, y: -16)
-            }
+        VStack(alignment: .leading, spacing: 9) {
+            Text(title)
+                .font(Theme.font(22, .black)).foregroundStyle(Theme.ink)
+                .padding(.leading, 6)
+            VStack(alignment: .leading, spacing: 0) { content() }
+                .padding(.horizontal, 20).padding(.vertical, 5)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .panel(radius: 28, depth: 5)
+        }
     }
 }
 
-/// One line in a card: a label on the left and a control on the right, with a dashed divider.
+/// One line in a card: a label on the left and a control on the right.
 struct ThemeRow<Control: View>: View {
     let label: String
     var detail: String?
     @ViewBuilder let control: () -> Control
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(label).font(Theme.font(18, .heavy)).foregroundStyle(Theme.navy)
-                    if let detail {
-                        Text(detail).font(Theme.font(13, .semibold)).foregroundStyle(Theme.navy.opacity(0.55))
-                    }
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(label).font(Theme.font(18, .black)).foregroundStyle(Theme.ink)
+                if let detail {
+                    Text(detail).font(Theme.font(14)).foregroundStyle(Theme.soft)
                 }
-                Spacer(minLength: 8)
-                control()
             }
-            .padding(.vertical, 11)
-            Line().stroke(Theme.navy.opacity(0.15), style: StrokeStyle(lineWidth: 2, dash: [5, 5])).frame(height: 2)
+            Spacer(minLength: 8)
+            control()
         }
-    }
-
-    private struct Line: Shape {
-        func path(in r: CGRect) -> Path {
-            var p = Path()
-            p.move(to: CGPoint(x: 0, y: r.midY))
-            p.addLine(to: CGPoint(x: r.maxX, y: r.midY))
-            return p
-        }
+        .padding(.vertical, 10)
+        .frame(minHeight: 58)
     }
 }
 
@@ -276,16 +310,16 @@ struct ThemeToggle: View {
 
     var body: some View {
         ZStack(alignment: isOn ? .trailing : .leading) {
-            Capsule().fill(isOn ? Theme.mint : Color(white: 0.8))
-                .overlay(Capsule().stroke(Color.white, lineWidth: 3))
-                .shadow(color: Theme.navy.opacity(0.3), radius: 0, x: 0, y: 3)
+            Capsule().fill(isOn ? Theme.green : Theme.track)
             Circle().fill(Color.white).padding(4)
         }
-        .frame(width: 62, height: 36)
+        .frame(width: 66, height: 38)
+        .contentShape(Rectangle())
         .onTapGesture {
             withAnimation(Theme.bounce) { isOn.toggle() }
             SoundFX.shared.tick()
         }
+        .accessibilityLabel(isOn ? "On" : "Off")
     }
 }
 
@@ -300,10 +334,11 @@ struct ThemeChoice<T: Hashable>: View {
             ForEach(options, id: \.self) { o in
                 let on = o == selection
                 Text(label(o))
-                    .font(Theme.font(14, .heavy))
-                    .foregroundStyle(on ? Color.white : Theme.navy)
-                    .padding(.horizontal, 10).padding(.vertical, 6)
-                    .background(Capsule().fill(on ? Theme.coral : Color.clear))
+                    .font(Theme.font(14, .black))
+                    .foregroundStyle(on ? Color.white : Theme.ink)
+                    .padding(.horizontal, 10).padding(.vertical, 8)
+                    .background(Capsule().fill(on ? Theme.ink : Color.clear))
+                    .contentShape(Rectangle())
                     .onTapGesture {
                         withAnimation(Theme.bounce) { selection = o }
                         SoundFX.shared.tick()
@@ -311,16 +346,17 @@ struct ThemeChoice<T: Hashable>: View {
             }
         }
         .padding(3)
-        .background(Capsule().fill(Color(red: 0.93, green: 0.91, blue: 0.98)))
+        .background(Capsule().fill(Theme.well))
     }
 }
 
-/// Big chunky game button.
+/// A big rounded button: red for the one main thing to do on a page, white for the rest.
 struct ThemeButton: View {
+    enum Look { case main, plain, danger }
+
     let title: String
     var symbol: String?
-    var color: Color = Theme.coral
-    var textColor: Color = .white
+    var look = Look.plain
     let action: () -> Void
 
     var body: some View {
@@ -328,33 +364,32 @@ struct ThemeButton: View {
             SoundFX.shared.tick()
             action()
         } label: {
-            HStack(spacing: 8) {
-                if let symbol { Image(systemName: symbol) }
-                Text(title).lineLimit(1).minimumScaleFactor(0.7)
+            HStack(spacing: 10) {
+                if let symbol { Image(systemName: symbol).font(.system(size: look == .main ? 24 : 20, weight: .black)) }
+                Text(title).lineLimit(1).minimumScaleFactor(0.6)
             }
-            .font(Theme.font(20, .black))
-            .foregroundStyle(textColor)
-            .padding(.horizontal, 18).padding(.vertical, 12)
-            .frame(maxWidth: .infinity)
-            .background(Capsule().fill(color).overlay(Capsule().stroke(Color.white, lineWidth: 3))
-                .shadow(color: Theme.navy.opacity(0.35), radius: 0, x: 0, y: 5))
+            .font(Theme.font(look == .main ? 26 : 19, .black))
+            .foregroundStyle(look == .main ? Color.white : (look == .danger ? ScoreboardOverlay.minus : Theme.ink))
+            .padding(.horizontal, 14)
+            .frame(maxWidth: .infinity, minHeight: look == .main ? 78 : 64)
+            .panel(look == .main ? Theme.red : .white, lip: look == .main ? Theme.redLip : Theme.lip,
+                   radius: look == .main ? 39 : 28, depth: look == .main ? 7 : 5)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressButtonStyle())
     }
 }
 
-/// A destructive button that asks "Tap again" instead of popping up an iOS alert.
+/// A button for something that can't be undone: it asks "Tap again" instead of popping up an iOS alert.
 struct ConfirmButton: View {
     let title: String
-    var armedTitle = "Tap again to confirm"
+    var armedTitle = "Tap again"
     var symbol = "trash.fill"
+    var look = ThemeButton.Look.danger
     let action: () -> Void
     @State private var armed = false
 
     var body: some View {
-        ThemeButton(title: armed ? armedTitle : title, symbol: symbol,
-                    color: armed ? Color(red: 0.9, green: 0.15, blue: 0.25) : Color.white,
-                    textColor: armed ? .white : Color(red: 0.9, green: 0.15, blue: 0.25)) {
+        ThemeButton(title: armed ? armedTitle : title, symbol: symbol, look: armed ? .main : look) {
             if armed {
                 armed = false
                 action()
@@ -363,6 +398,56 @@ struct ConfirmButton: View {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 3) { armed = false }
             }
         }
+    }
+}
+
+/// Game world or real room, as two pictures of the same moment (Kelvin, 2026-12-30: "make the game world a setting so I
+/// can switch between game world and real world").
+struct WorldSwitch: View {
+    @Binding var gameWorld: Bool
+    var tall = false
+
+    var body: some View {
+        HStack(spacing: 14) {
+            choice("SwitchWorld", "Game world", true)
+            choice("SwitchRoom", "Real room", false)
+        }
+    }
+
+    private func choice(_ art: String, _ title: String, _ value: Bool) -> some View {
+        let on = gameWorld == value
+        return Button {
+            SoundFX.shared.tick()
+            withAnimation(Theme.bounce) { gameWorld = value }
+        } label: {
+            VStack(spacing: 0) {
+                Color.clear
+                    .frame(height: tall ? 150 : 76)
+                    .overlay { Image(art).resizable().interpolation(.high).scaledToFill() }
+                    .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                Text(title).font(Theme.font(tall ? 20 : 17, .black)).foregroundStyle(Theme.ink)
+                    .frame(height: tall ? 48 : 36)
+            }
+            .padding(.horizontal, 6).padding(.top, 6)
+            .panel(radius: 26, depth: 5)
+            .overlay {
+                if on {
+                    RoundedRectangle(cornerRadius: 28, style: .continuous).stroke(Theme.blue, lineWidth: 5).padding(-2)
+                }
+            }
+            .overlay(alignment: .topTrailing) {
+                if on {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 16, weight: .black)).foregroundStyle(.white)
+                        .frame(width: 34, height: 34)
+                        .background(Circle().fill(Theme.blue))
+                        .overlay(Circle().stroke(Color.white, lineWidth: 3))
+                        .offset(x: 6, y: -8)
+                }
+            }
+        }
+        .buttonStyle(PressButtonStyle())
+        .accessibilityLabel(on ? "\(title), on" : title)
     }
 }
 
@@ -375,16 +460,16 @@ struct ThemeStepper: View {
     var body: some View {
         HStack(spacing: 10) {
             round("minus", minus)
-            Text(text).font(Theme.font(18, .black)).foregroundStyle(Theme.navy).frame(minWidth: 44)
+            Text(text).font(Theme.font(18, .black)).foregroundStyle(Theme.ink).frame(minWidth: 44)
             round("plus", plus)
         }
     }
 
     private func round(_ s: String, _ a: @escaping () -> Void) -> some View {
         Image(systemName: s)
-            .font(.system(size: 15, weight: .black)).foregroundStyle(.white)
-            .frame(width: 34, height: 34)
-            .background(Circle().fill(Theme.coral))
+            .font(.system(size: 16, weight: .black)).foregroundStyle(Theme.ink)
+            .frame(width: 44, height: 44)
+            .background(Circle().fill(Theme.well))
             .onTapGesture {
                 SoundFX.shared.tick()
                 a()
@@ -400,10 +485,10 @@ struct ThemeField: View {
     var body: some View {
         TextField(placeholder, text: $text)
             .font(Theme.font(22, .heavy))
-            .foregroundStyle(Theme.navy)
+            .foregroundStyle(Theme.ink)
             .textInputAutocapitalization(.words)
             .padding(.horizontal, 18).padding(.vertical, 12)
-            .background(Capsule().fill(Color.white).shadow(color: Theme.navy.opacity(0.3), radius: 0, x: 0, y: 4))
+            .panel(radius: 28, depth: 5)
     }
 }
 
@@ -427,16 +512,16 @@ struct SecondsField: View {
                 Text("s")
             }
             .font(Theme.font(20, .black))
-            .foregroundStyle(Theme.navy)
+            .foregroundStyle(Theme.ink)
             .padding(.horizontal, 14).padding(.vertical, 8)
-            .background(Capsule().fill(Color.white).shadow(color: Theme.navy.opacity(0.3), radius: 0, x: 0, y: 3))
-            .overlay(Capsule().stroke(typing ? Theme.coral : Color.clear, lineWidth: 3))
+            .background(Capsule().fill(Theme.well))
+            .overlay(Capsule().stroke(typing ? Theme.blue : Color.clear, lineWidth: 3))
             .onTapGesture { typing = true }
             if typing {
                 Image(systemName: "checkmark")
                     .font(.system(size: 15, weight: .black)).foregroundStyle(.white)
                     .frame(width: 34, height: 34)
-                    .background(Circle().fill(Theme.mint))
+                    .background(Circle().fill(Theme.green))
                     .onTapGesture { typing = false }
             }
         }
@@ -462,98 +547,204 @@ struct ThemeNote: View {
     let text: String
     var body: some View {
         Text(text)
-            .font(Theme.font(14, .semibold))
-            .foregroundStyle(Theme.navy.opacity(0.65))
+            .font(Theme.font(15))
+            .foregroundStyle(Theme.soft)
             .padding(.vertical, 10)
             .fixedSize(horizontal: false, vertical: true)
     }
 }
 
-// MARK: - Home (controls)
+// MARK: - The remote
 
-struct HomePanel: View {
+/// Everything that runs the game from the phone: what is on, the one main button for this moment, who the camera sees,
+/// the world switch, and the rest. The same page opens from the gear button when the game is on the phone itself.
+struct RemotePanel: View {
     @ObservedObject var engine: GameEngine
+    @ObservedObject private var store = ProfileStore.shared
+    @ObservedObject private var music = Music.shared
     let push: (PanelPage) -> Void
     let close: () -> Void
 
+    init(engine: GameEngine, push: @escaping (PanelPage) -> Void, close: @escaping () -> Void) {
+        self.engine = engine
+        self.push = push
+        self.close = close
+    }
+
     var body: some View {
-        ThemeCard(title: "Game", color: Theme.coral) {
-            ThemeNote(text: statusText)
-            VStack(spacing: 12) { gameButtons }.padding(.bottom, 12)
+        VStack(spacing: 16) {
+            nowPlaying
+            mainButton
+            if engine.phase == .setup { GamePickerGrid(engine: engine, picked: close) }
+            if !people.isEmpty { peopleCard }
+            WorldSwitch(gameWorld: $engine.settings.gameWorld)
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 14), GridItem(.flexible(), spacing: 14)], spacing: 16) { more }
+            HStack(spacing: 12) {
+                Image(systemName: "music.note").font(.system(size: 20, weight: .black))
+                Text("Music").font(Theme.font(19, .black))
+                Spacer()
+                ThemeToggle(isOn: $music.enabled)
+            }
+            .foregroundStyle(Theme.ink)
+            .padding(.horizontal, 20)
+            .frame(height: 64)
+            .panel(radius: 28, depth: 5)
         }
-        if engine.phase == .identify && !engine.players.isEmpty && !ProfileStore.shared.profiles.isEmpty {
+        if engine.phase == .identify && !engine.players.isEmpty && !store.profiles.isEmpty {
             WhosWhoCard(engine: engine)
         }
-        ThemeCard(title: "More", color: Theme.mint) {
-            ThemeRow(label: "Players & priority", detail: "\(ProfileStore.shared.profiles.count) saved") { chevron }
-                .contentShape(Rectangle()).onTapGesture { push(.players) }
-            ThemeRow(label: "Snapshots", detail: "\(SnapStore.shared.snaps.count) kept") { chevron }
-                .contentShape(Rectangle()).onTapGesture { push(.gallery) }
-            ThemeRow(label: "Settings") { chevron }
-                .contentShape(Rectangle()).onTapGesture { push(.settings) }
+    }
+
+    // MARK: What is on
+
+    private var nowPlaying: some View {
+        HStack(spacing: 14) {
+            Image(engine.phase.inRound || engine.phase == .results ? engine.mode.kind.art : "TileParty")
+                .resizable().interpolation(.high).scaledToFill()
+                .frame(width: 104, height: 78)
+                .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+            VStack(alignment: .leading, spacing: 1) {
+                Text(headline).font(Theme.font(25, .black)).foregroundStyle(Theme.ink)
+                    .lineLimit(1).minimumScaleFactor(0.6)
+                Text(status).font(Theme.font(16)).foregroundStyle(Theme.soft)
+                    .lineLimit(2).minimumScaleFactor(0.8)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(8)
+        .panel(radius: 32, depth: 5)
+    }
+
+    private var headline: String {
+        switch engine.phase {
+        case .needsCamera: return "Camera is off"
+        case .title: return "Jom Snap!"
+        case .identify: return "Who’s playing?"
+        case .setup: return engine.showingStages ? engine.stagesFor.title : "Pick a game"
+        default: return engine.mode.kind.title
         }
     }
 
-    private var chevron: some View {
-        Image(systemName: "arrowtriangle.forward.fill").foregroundStyle(Theme.navy)
+    private var status: String {
+        let place = engine.tvConnected ? ", on the TV" : ""
+        switch engine.phase {
+        case .needsCamera: return "The game needs the camera to see players."
+        case .title: return "Ready to play" + place
+        case .identify:
+            let team = engine.identifyTeam
+            return team.isEmpty ? "Stand in view and look at the camera" : "Found \(GameEngine.joined(team.map(\.name)))"
+        case .setup: return engine.showingStages ? "Tap a stage to start" : "Tap one, or P1 picks by hand"
+        case .results: return "Match over"
+        default: return (engine.isPaused ? "Paused, round" : "Round") + " \(engine.round + 1) of \(engine.totalRounds)" + place
+        }
     }
 
-    @ViewBuilder private var gameButtons: some View {
+    @ViewBuilder private var mainButton: some View {
         switch engine.phase {
         case .title:
-            ThemeButton(title: "Start", symbol: "play.fill", color: Color(red: 0.1, green: 0.75, blue: 0.4)) {
+            ThemeButton(title: "Play", symbol: "play.fill", look: .main) {
                 engine.startFromTitle()
                 close()
             }
         case .identify:
-            ThemeButton(title: "Let's play!", symbol: "lock.fill", color: Color(red: 0.1, green: 0.75, blue: 0.4)) {
+            ThemeButton(title: "Let’s play!", look: .main) {
                 engine.lockPlayers()
                 close()
             }
             .disabled(engine.identifyTeam.isEmpty)
-            ThemeButton(title: "New player", symbol: "person.crop.circle.badge.plus", color: Theme.sun, textColor: Theme.navy) { push(.newPlayer) }
-            ThemeButton(title: "Back to title", symbol: "house.fill", color: Theme.navy.opacity(0.7)) { engine.goToTitle() }
+            .opacity(engine.identifyTeam.isEmpty ? 0.45 : 1)
         case .setup:
-            GamePickerGrid(engine: engine, picked: close)
-            ThemeButton(title: "Change players", symbol: "person.2.fill", color: Theme.sun, textColor: Theme.navy) { engine.changePlayers() }
-            ThemeButton(title: "Back to title", symbol: "house.fill", color: Theme.navy.opacity(0.7)) { engine.goToTitle() }
+            EmptyView()
         case .results:
-            ThemeButton(title: "Play again", symbol: "arrow.clockwise") { engine.startMatch(); close() }
             if let next = engine.nextStage {
-                ThemeButton(title: "Next stage: \(next.title)", symbol: "star.fill", color: Theme.sun, textColor: Theme.navy) {
+                ThemeButton(title: "Next stage", symbol: "play.fill", look: .main) {
                     engine.pick(stage: next)
                     close()
                 }
+            } else {
+                ThemeButton(title: "Play again", symbol: "arrow.clockwise", look: .main) { engine.startMatch(); close() }
             }
-            ThemeButton(title: "Pick another game", symbol: "square.grid.2x2.fill", color: Theme.mint, textColor: Theme.navy) { engine.openMenu() }
-            ThemeButton(title: "Change players", symbol: "person.2.fill", color: Theme.sun, textColor: Theme.navy) { engine.changePlayers() }
-            ThemeButton(title: "Back to title", symbol: "house.fill", color: Theme.navy.opacity(0.7)) { engine.goToTitle() }
         case .needsCamera:
-            ThemeButton(title: "Open iPhone Settings", symbol: "camera.fill") {
+            ThemeButton(title: "Open iPhone Settings", symbol: "camera.fill", look: .main) {
                 if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
             }
         default:
-            ThemeButton(title: engine.isPaused ? "Resume" : "Pause", symbol: engine.isPaused ? "play.fill" : "pause.fill") { engine.togglePause() }
-            ThemeButton(title: "Skip ahead", symbol: "forward.fill", color: Theme.sun, textColor: Theme.navy) { engine.skip() }
-            ConfirmButton(title: "End match", symbol: "flag.checkered") { engine.endMatch() }
-            ThemeButton(title: "Pick another game", symbol: "square.grid.2x2.fill", color: Theme.mint, textColor: Theme.navy) { engine.openMenu() }
+            ThemeButton(title: engine.isPaused ? "Carry on" : "Pause", symbol: engine.isPaused ? "play.fill" : "pause.fill", look: .main) {
+                engine.togglePause()
+            }
         }
     }
 
-    private var statusText: String {
-        switch engine.phase {
-        case .needsCamera: return "Camera access is off."
-        case .title: return "Tap Start to turn on the camera."
-        case .identify:
-            let team = engine.identifyTeam
-            return team.isEmpty
-                ? "Who's playing? Stand in front of the camera and look at it. Only saved players can play: add anyone new with New player first."
-                : "Found: \(GameEngine.joined(team.map(\.name))). Let's play! locks them in. Anyone not found stays out."
-        case .setup:
-            return "Players: \(GameEngine.joined(engine.players.map(\.name))). Nobody else can join until Change players. P1 picks a game with their hand, or tap one here."
-        case .results: return "Match over."
-        default: return "Round \(engine.round + 1) of \(engine.totalRounds)"
+    // MARK: Who the camera sees
+
+    private var people: [Player] { [Phase.title, .needsCamera, .identify].contains(engine.phase) ? [] : engine.players }
+
+    /// Tapping a player opens a still picture where the host taps the right person: for a player the game lost, or one
+    /// it follows on the wrong body.
+    private var peopleCard: some View {
+        VStack(spacing: 10) {
+            HStack(alignment: .top, spacing: 4) {
+                ForEach(people) { p in person(p) }
+            }
+            Text("Wrong or missing? Tap a player to fix it.")
+                .font(Theme.font(15)).foregroundStyle(Theme.soft)
         }
+        .padding(.horizontal, 12).padding(.vertical, 13)
+        .panel(radius: 32, depth: 5)
+    }
+
+    private func person(_ p: Player) -> some View {
+        let seen = engine.clock - p.lastSeen < 2
+        return Button {
+            SoundFX.shared.tick()
+            push(.fixPlayer(p.id))
+        } label: {
+            VStack(spacing: 5) {
+                BuddyView(slot: p.slot, size: 58, border: false).opacity(seen ? 1 : 0.4)
+                Text(p.name).font(Theme.font(17, .black)).foregroundStyle(Theme.ink)
+                    .lineLimit(1).minimumScaleFactor(0.6)
+                Text(seen ? "Seen" : "Find")
+                    .font(Theme.font(14, .black))
+                    .foregroundStyle(seen ? ScoreboardOverlay.plus : Color.white)
+                    .padding(.horizontal, 13)
+                    .frame(height: 26)
+                    .background(Capsule().fill(seen ? Theme.green.opacity(0.16) : Theme.red))
+            }
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressButtonStyle())
+        .accessibilityLabel(seen ? "\(p.name), seen. Fix" : "\(p.name), missing. Find")
+    }
+
+    // MARK: The rest
+
+    /// Ending a match or leaving it for another game throws the round away, so both ask for a second tap.
+    @ViewBuilder private var more: some View {
+        switch engine.phase {
+        case .title, .needsCamera:
+            ThemeButton(title: "Players", symbol: "person.2.fill") { push(.players) }
+        case .identify:
+            ThemeButton(title: "New player", symbol: "plus") { push(.newPlayer) }
+            ThemeButton(title: "Players", symbol: "person.2.fill") { push(.players) }
+            ThemeButton(title: "Title screen", symbol: "house.fill") { engine.goToTitle() }
+        case .setup:
+            ThemeButton(title: "Players", symbol: "person.2.fill") { engine.changePlayers() }
+            ThemeButton(title: "Title screen", symbol: "house.fill") { engine.goToTitle() }
+        case .results:
+            if engine.nextStage != nil {
+                ThemeButton(title: "Play again", symbol: "arrow.clockwise") { engine.startMatch(); close() }
+            }
+            ThemeButton(title: "Pick a game", symbol: "square.grid.2x2.fill") { engine.openMenu() }
+            ThemeButton(title: "Players", symbol: "person.2.fill") { engine.changePlayers() }
+            ThemeButton(title: "Title screen", symbol: "house.fill") { engine.goToTitle() }
+        default:
+            ThemeButton(title: "Skip ahead", symbol: "forward.fill") { engine.skip() }
+            ConfirmButton(title: "Pick a game", symbol: "square.grid.2x2.fill", look: .plain) { engine.openMenu() }
+            ConfirmButton(title: "End match", symbol: "flag.checkered", look: .plain) { engine.endMatch() }
+        }
+        ThemeButton(title: "Snaps", symbol: "photo.on.rectangle.angled") { push(.gallery) }
+        ThemeButton(title: "Settings", symbol: "gearshape.fill") { push(.settings) }
     }
 }
 
@@ -563,83 +754,79 @@ struct GamePickerGrid: View {
     @ObservedObject var engine: GameEngine
     let picked: () -> Void
 
+    private let columns = [GridItem(.adaptive(minimum: 104), spacing: 12)]
+
     var body: some View {
-        if engine.showingStages {
-            stageList
-        } else {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), spacing: 10)], spacing: 10) {
-                ForEach(MenuPages.all, id: \.self) { t in
-                    tile(t)
+        VStack(spacing: 14) {
+            LazyVGrid(columns: columns, spacing: 14) {
+                if engine.showingStages {
+                    ForEach(GameStage.all(engine.stagesFor)) { stageTile($0) }
+                } else {
+                    ForEach(MenuPages.all, id: \.self) { gameTile($0) }
                 }
+            }
+            if engine.showingStages {
+                ThemeButton(title: "All games", symbol: "chevron.left") { engine.closeStages() }
             }
         }
     }
 
-    private func tile(_ t: MenuTile) -> some View {
-        let title: String, colors: [Color], art: String
-        switch t {
-        case let .mode(k):
+    private func gameTile(_ t: MenuTile) -> some View {
+        var title = "Party Mix", art = "TileParty"
+        if case let .mode(k) = t {
             title = k.title
             art = k.art
-            colors = k.colors
-        case .party:
-            title = "Party Mode"
-            art = "TileParty"
-            colors = [Theme.sun, Theme.coral]
         }
-        return VStack(spacing: 6) {
-            Image(art).resizable().interpolation(.high).scaledToFit().frame(width: 44, height: 44)
-            Text(title).font(Theme.font(15, .black)).lineLimit(1).minimumScaleFactor(0.6)
-        }
-        .foregroundStyle(.white)
-        .padding(.vertical, 10).padding(.horizontal, 6)
-        .frame(maxWidth: .infinity)
-        .background(RoundedRectangle(cornerRadius: 20).fill(LinearGradient(colors: colors, startPoint: .top, endPoint: .bottom))
-            .overlay(RoundedRectangle(cornerRadius: 20).stroke(Color.white, lineWidth: 3)))
-        .onTapGesture {
-            SoundFX.shared.good()
+        return tile(title, art) {
             engine.choose(t)
             // A game shows its stages first; Party mode starts straight away.
             if case .party = t { picked() }
         }
     }
 
-    private var stageList: some View {
-        VStack(spacing: 10) {
-            Text("\(engine.stagesFor.title): pick a stage")
-                .font(Theme.font(18, .black)).foregroundStyle(Theme.navy)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), spacing: 10)], spacing: 10) {
-                ForEach(GameStage.all(engine.stagesFor)) { st in
-                    stageTile(st)
-                }
-            }
-            ThemeButton(title: "All games", symbol: "chevron.backward", color: Theme.navy.opacity(0.7)) { engine.closeStages() }
-        }
-    }
-
     private func stageTile(_ st: GameStage) -> some View {
-        let earned = engine.stars(st)
-        return VStack(spacing: 4) {
-            Image(st.art).resizable().interpolation(.high).scaledToFit().frame(width: 40, height: 40)
-            Text("\(st.number). \(st.title)").font(Theme.font(14, .black)).lineLimit(1).minimumScaleFactor(0.6)
-            HStack(spacing: 2) {
-                ForEach(0..<3, id: \.self) { k in
-                    Image(systemName: "star.fill").foregroundStyle(k < earned ? Theme.sun : Color.white.opacity(0.45))
-                }
-            }
-            .font(.system(size: 12, weight: .black))
-        }
-        .foregroundStyle(.white)
-        .padding(.vertical, 10).padding(.horizontal, 6)
-        .frame(maxWidth: .infinity)
-        .background(RoundedRectangle(cornerRadius: 20).fill(LinearGradient(colors: st.colors, startPoint: .top, endPoint: .bottom))
-            .overlay(RoundedRectangle(cornerRadius: 20).stroke(Color.white, lineWidth: 3)))
-        .onTapGesture {
-            SoundFX.shared.good()
+        tile("\(st.number). \(st.title)", st.art == st.kind.art ? st.kind.art : st.art, stars: engine.stars(st), whole: st.art != st.kind.art) {
             engine.pick(stage: st)
             picked()
         }
+    }
+
+    private func tile(_ title: String, _ art: String, stars: Int? = nil, whole: Bool = false, action: @escaping () -> Void) -> some View {
+        Button {
+            SoundFX.shared.good()
+            action()
+        } label: {
+            VStack(spacing: 4) {
+                Theme.well
+                    .frame(height: 76)
+                    .overlay {
+                        // A prop is shown whole; a game's scene fills the frame.
+                        if whole {
+                            Image(art).resizable().interpolation(.high).scaledToFit().padding(5)
+                        } else {
+                            Image(art).resizable().interpolation(.high).scaledToFill()
+                        }
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 19, style: .continuous))
+                Text(title)
+                    .font(Theme.font(14, .black)).foregroundStyle(Theme.ink)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2).minimumScaleFactor(0.8)
+                    .frame(maxWidth: .infinity, minHeight: 34)
+                if let stars {
+                    HStack(spacing: 2) {
+                        ForEach(0..<3, id: \.self) { k in
+                            Image(systemName: "star.fill").foregroundStyle(k < stars ? Theme.sun : Theme.track)
+                        }
+                    }
+                    .font(.system(size: 13, weight: .black))
+                    .padding(.bottom, 5)
+                }
+            }
+            .padding(.horizontal, 6).padding(.top, 6).padding(.bottom, 3)
+            .panel(radius: 24, depth: 5)
+        }
+        .buttonStyle(PressButtonStyle())
     }
 }
 
@@ -649,7 +836,7 @@ struct WhosWhoCard: View {
     @ObservedObject private var store = ProfileStore.shared
 
     var body: some View {
-        ThemeCard(title: "Who's who", color: Theme.sun) {
+        ThemeCard(title: "Who's who") {
             ThemeNote(text: "Faces are matched to saved players here. If one is wrong, tap it to pick the right player. Anyone left as Not playing stays out.")
             ForEach(engine.players) { p in
                 ThemeRow(label: p.profileName ?? "Not playing", detail: engine.manualProfiles.contains(p.id) ? "Set by hand" : nil) {
@@ -685,7 +872,11 @@ struct SettingsPanel: View {
     let close: () -> Void
 
     var body: some View {
-        ThemeCard(title: "Game", color: Theme.coral) {
+        ThemeCard(title: "Where you play") {
+            WorldSwitch(gameWorld: $engine.settings.gameWorld, tall: true).padding(.top, 14)
+            ThemeNote(text: "Game world puts you inside the night market. Real room keeps your room behind you. If the phone gets hot, the game shows the real room until it cools down.")
+        }
+        ThemeCard(title: "Game") {
             ThemeRow(label: "Rounds per game") {
                 ThemeStepper(text: "\(engine.settings.roundsPerMatch)",
                              minus: { engine.settings.roundsPerMatch = max(3, engine.settings.roundsPerMatch - 1) },
@@ -698,7 +889,7 @@ struct SettingsPanel: View {
             ThemeRow(label: "Announcer voice") { ThemeToggle(isOn: $engine.settings.announcer) }
             ThemeRow(label: "Upper body only", detail: "For small rooms") { ThemeToggle(isOn: $engine.settings.upperBodyOnly) }
         }
-        ThemeCard(title: "Camera", color: Color(red: 0.25, green: 0.65, blue: 1)) {
+        ThemeCard(title: "Camera") {
             ThemeRow(label: "Camera") {
                 ThemeChoice(options: CameraChoice.allCases, selection: $engine.settings.camera) { c in
                     switch c {
@@ -714,7 +905,7 @@ struct SettingsPanel: View {
             }
         }
         if engine.settings.tabletop {
-            ThemeCard(title: "Tabletop", color: Color(red: 0.6, green: 0.36, blue: 1)) {
+            ThemeCard(title: "Tabletop") {
                 ThemeRow(label: "Screen") {
                     ThemeChoice(options: TabletopOrientation.allCases, selection: $engine.settings.tabletopOrientation) { o in
                         switch o {
@@ -727,7 +918,7 @@ struct SettingsPanel: View {
                 ThemeNote(text: "No TV connected: the game plays on this screen. Turn on AirPlay Screen Mirroring to switch to TV mode.")
             }
         } else {
-            ThemeCard(title: "TV", color: Color(red: 0.6, green: 0.36, blue: 1)) {
+            ThemeCard(title: "TV") {
                 ThemeRow(label: "TV delay", detail: "Shifts warnings to match the TV") {
                     ThemeStepper(text: String(format: "%.1f s", engine.settings.tvDelay),
                                  minus: { engine.settings.tvDelay = max(0, (engine.settings.tvDelay - 0.1) * 10).rounded() / 10 },
@@ -735,21 +926,21 @@ struct SettingsPanel: View {
                 }
             }
         }
-        ThemeCard(title: "Players", color: Theme.mint) {
+        ThemeCard(title: "Players") {
             ThemeRow(label: "Players & priority", detail: "\(ProfileStore.shared.profiles.count) saved") {
-                Image(systemName: "arrowtriangle.forward.fill").foregroundStyle(Theme.navy)
+                Image(systemName: "chevron.right").font(.system(size: 18, weight: .black)).foregroundStyle(Theme.ink)
             }
             .contentShape(Rectangle()).onTapGesture { push(.players) }
             if engine.phase != .title {
                 ThemeRow(label: "Back to title screen") {
-                    Image(systemName: "house.fill").foregroundStyle(Theme.navy)
+                    Image(systemName: "house.fill").font(.system(size: 18, weight: .black)).foregroundStyle(Theme.ink)
                 }
                 .contentShape(Rectangle()).onTapGesture { engine.goToTitle(); close() }
             }
         }
-        ThemeCard(title: "How to play", color: Theme.sun) {
-            ThemeNote(text: "P1 (the highest on the players list who is in frame) runs the game. On the staging and results screens, hold your right hand on a tile or an arrow to pick it (3 seconds to start with; type another time under Hold to pick, like 1.5). Between rounds, P1 crosses their forearms in an X for 2 seconds to pause, or holds a T-pose to skip. After a pause, anyone raises both hands to carry on.")
-            ThemeNote(text: "Music: CC0 tracks from OpenGameArt.org by cynicmusic, CleytonKauffman, Zane Little Music, Of Far Different Nature, Juhani Junkala and celestialghost8. Art: CC0 3D models by Kenney (kenney.nl).")
+        ThemeCard(title: "How to play") {
+            ThemeNote(text: "P1 (the highest on the players list who is in frame) runs the game. To pick something, raise your right hand and move your animal onto it, then hold still (3 seconds to start with; type another time under Hold to pick, like 1.5). Between rounds, P1 crosses their forearms in an X for 2 seconds to pause, or holds a T-pose to skip. After a pause, anyone raises both hands to carry on.")
+            ThemeNote(text: "Music: CC0 tracks from OpenGameArt.org by cynicmusic, CleytonKauffman, Zane Little Music, Of Far Different Nature, Juhani Junkala and celestialghost8. Art: our own 3D night market. Typeface: M PLUS Rounded 1c by the M+ FONTS Project (SIL Open Font License).")
             ThemeNote(text: "Privacy: all camera processing stays on this iPhone. Saved players (name, picture and face signatures) stay on this iPhone and can be deleted any time. Snapshots are saved only when you tap Save.")
         }
         CrashLogCard()
@@ -759,19 +950,17 @@ struct SettingsPanel: View {
 /// The game's own log (`Diagnostics`): when it last crashed, where the log is, and a button to send it.
 struct CrashLogCard: View {
     var body: some View {
-        ThemeCard(title: "Crash log", color: Color(red: 0.55, green: 0.6, blue: 0.75)) {
+        ThemeCard(title: "Crash log") {
             ThemeRow(label: "Last crash", detail: "The log is also in the Files app, in a Logs folder") {
                 Text(Diagnostics.lastCrashText)
-                    .font(Theme.font(16, .heavy)).foregroundStyle(Theme.navy)
+                    .font(Theme.font(16, .heavy)).foregroundStyle(Theme.ink)
             }
             ThemeNote(text: "If the game ever closes by itself, open it again and share the log here. It lists what the game was doing (screens, turning and folding the phone, camera, sound), never names or pictures.")
             ShareLink(items: Diagnostics.files) {
                 Label("Share log", systemImage: "square.and.arrow.up.fill")
-                    .font(Theme.font(20, .black)).foregroundStyle(.white)
-                    .padding(.vertical, 12).frame(maxWidth: .infinity)
-                    .background(Capsule().fill(Color(red: 0.25, green: 0.65, blue: 1))
-                        .overlay(Capsule().stroke(Color.white, lineWidth: 3))
-                        .shadow(color: Theme.navy.opacity(0.35), radius: 0, x: 0, y: 5))
+                    .font(Theme.font(19, .black)).foregroundStyle(Theme.ink)
+                    .frame(maxWidth: .infinity, minHeight: 64)
+                    .panel(radius: 28, depth: 5)
             }
             .buttonStyle(.plain)
             .padding(.top, 4).padding(.bottom, 12)
@@ -789,7 +978,7 @@ struct PlayersPanel: View {
     var body: some View {
         ThemeNote(text: "Only saved players can play: add everyone here first. Order = priority. The highest player in frame is P1 and runs the game. Anyone lower, kids included, takes over when nobody higher is playing. Press and drag a card to move it. Tap a card to edit it.")
             .padding(.horizontal, 14)
-            .background(RoundedRectangle(cornerRadius: 20).fill(Color.white.opacity(0.9)))
+            .panel(radius: 24, depth: 5)
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 16)], spacing: 22) {
             ForEach(Array(store.profiles.enumerated()), id: \.element.id) { i, p in
                 PlayerCard(profile: p, rank: i + 1, playing: engine.players.contains { $0.profileID == p.id })
@@ -809,9 +998,9 @@ struct PlayersPanel: View {
                     Image(systemName: "plus").font(.system(size: 44, weight: .black))
                     Text("New player").font(Theme.font(20, .black))
                 }
-                .foregroundStyle(.white)
+                .foregroundStyle(Theme.ink)
                 .frame(maxWidth: .infinity, minHeight: 190)
-                .background(RoundedRectangle(cornerRadius: 26).stroke(Color.white, style: StrokeStyle(lineWidth: 4, dash: [12, 8])))
+                .background(RoundedRectangle(cornerRadius: 26).stroke(Theme.ink.opacity(0.35), style: StrokeStyle(lineWidth: 4, dash: [12, 8])))
             }
             .buttonStyle(.plain)
         }
@@ -833,25 +1022,25 @@ struct PlayerCard: View {
         VStack(spacing: 6) {
             ProfileBubble(profile: profile, size: 92)
                 .padding(.top, 14)
-            Text(profile.name).font(Theme.font(20, .black)).foregroundStyle(Theme.navy).lineLimit(1)
+            Text(profile.name).font(Theme.font(20, .black)).foregroundStyle(Theme.ink).lineLimit(1)
             // Players saved from a game by older versions kept their small in-game face; ask for a proper photo.
             if (ProfileStore.shared.image(for: profile)?.width ?? 0) < 512 {
                 Text("Tap to retake photo")
-                    .font(Theme.font(12, .black)).foregroundStyle(Theme.coral)
+                    .font(Theme.font(12, .black)).foregroundStyle(Theme.red)
                     .padding(.bottom, 12)
             } else {
                 Text(playing ? "Playing now" : "Drag to reorder")
-                    .font(Theme.font(12, .bold)).foregroundStyle(Theme.navy.opacity(0.5))
+                    .font(Theme.font(12, .bold)).foregroundStyle(Theme.soft)
                     .padding(.bottom, 12)
             }
         }
         .frame(maxWidth: .infinity)
-        .background(RoundedRectangle(cornerRadius: 26).fill(Color.white).shadow(color: profile.color, radius: 0, x: 0, y: 7))
+        .panel(lip: profile.color, radius: 28, depth: 6)
         .overlay(alignment: .topLeading) {
             ZStack {
                 // A plain number for everyone: a crown on #1 read as "the winner" (Kelvin, 2026-12-11).
-                Circle().fill(Color(red: 0.93, green: 0.91, blue: 0.98))
-                Text("\(rank)").font(Theme.font(16, .black)).foregroundStyle(Theme.navy)
+                Circle().fill(Theme.well)
+                Text("\(rank)").font(Theme.font(16, .black)).foregroundStyle(Theme.ink)
             }
             .frame(width: 34, height: 34)
             .padding(8)
@@ -873,8 +1062,8 @@ struct EditPlayerPanel: View {
                 .padding(.top, 10)
             ThemeField(placeholder: "Name", text: $name)
                 .onSubmit { save() }
-            ThemeButton(title: "Take a new photo", symbol: "camera.fill", color: Color(red: 0.25, green: 0.65, blue: 1)) { push(.retake(p.id)) }
-            ThemeButton(title: "Save", symbol: "checkmark", color: Theme.mint, textColor: Theme.navy) { save(); done() }
+            ThemeButton(title: "Take a new photo", symbol: "camera.fill") { push(.retake(p.id)) }
+            ThemeButton(title: "Save", symbol: "checkmark", look: .main) { save(); done() }
             ConfirmButton(title: "Delete \(p.name)") {
                 store.delete([p.id])
                 engine.refreshProfileNames()
@@ -909,41 +1098,40 @@ struct CapturePanel: View {
             if shot == nil {
                 Circle().stroke(Color.white, style: StrokeStyle(lineWidth: 4, dash: [12, 8])).padding(40)
                 if let c = countdown {
-                    Text("\(c)").font(Theme.font(120, .black)).foregroundStyle(.white).outlined(Theme.navy, width: 4)
+                    Text("\(c)").font(Theme.font(120, .black)).foregroundStyle(.white).outlined(Theme.ink, width: 4)
                 }
             }
         }
         .frame(width: 280, height: 280)
         .clipShape(Circle())
         .overlay(Circle().stroke(Color.white, lineWidth: 8))
-        .shadow(color: Theme.navy.opacity(0.4), radius: 0, x: 0, y: 8)
+        .background(Circle().fill(Theme.lip).offset(y: 7))
 
         Text(guide)
-            .font(Theme.font(17, .heavy)).foregroundStyle(.white)
-            .outlined(Theme.navy.opacity(0.5), width: 1)
+            .font(Theme.font(17, .heavy)).foregroundStyle(Theme.ink)
             .multilineTextAlignment(.center)
         if let message {
-            Text(message).font(Theme.font(16, .heavy)).foregroundStyle(Theme.navy)
+            Text(message).font(Theme.font(16, .heavy)).foregroundStyle(Theme.ink)
                 .padding(12).background(Capsule().fill(Theme.sun))
         }
         if engine.liveFrame == nil {
             Text("The camera is off. Tap Start on the title screen first, then come back here.")
-                .font(Theme.font(15, .heavy)).foregroundStyle(Theme.navy)
+                .font(Theme.font(15, .heavy)).foregroundStyle(Theme.ink)
                 .padding(12).background(RoundedRectangle(cornerRadius: 16).fill(Color.white))
         }
         if retakeID == nil {
             ThemeField(placeholder: "Name", text: $name)
         }
         if shot == nil {
-            ThemeButton(title: "Take picture", symbol: "camera.fill") { startCountdown() }
+            ThemeButton(title: "Take picture", symbol: "camera.fill", look: .main) { startCountdown() }
                 .disabled(busy || countdown != nil || engine.liveFrame == nil)
         } else {
             HStack(spacing: 12) {
-                ThemeButton(title: "Retake", symbol: "arrow.clockwise", color: .white, textColor: Theme.navy) {
+                ThemeButton(title: "Retake", symbol: "arrow.clockwise") {
                     shot = nil
                     message = nil
                 }
-                ThemeButton(title: "Save", symbol: "checkmark", color: Theme.mint, textColor: Theme.navy) { save() }
+                ThemeButton(title: "Save", symbol: "checkmark", look: .main) { save() }
                     .disabled(retakeID == nil && name.trimmingCharacters(in: .whitespaces).isEmpty)
             }
         }
@@ -955,7 +1143,7 @@ struct CapturePanel: View {
         } else if let frame = engine.liveFrame {
             Image(decorative: frame, scale: 1).resizable().scaledToFill()
         } else {
-            Theme.navy
+            Theme.ink
         }
     }
 
@@ -1062,7 +1250,7 @@ struct GalleryPanel: View {
             if store.snaps.isEmpty {
                 ThemeNote(text: store.loaded ? "No snapshots yet. Play a game and they show up here." : "Opening your snapshots...")
                     .padding(.horizontal, 14)
-                    .background(RoundedRectangle(cornerRadius: 20).fill(Color.white.opacity(0.9)))
+                    .panel(radius: 24, depth: 5)
             }
             // One lazy grid, so only the pictures on the screen are read.
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 104), spacing: 10)], spacing: 10) {
@@ -1089,7 +1277,7 @@ struct GalleryPanel: View {
     private func header(_ day: Day) -> some View {
         let ids = day.snaps.map(\.id)
         return HStack {
-            Text(day.title).font(Theme.font(20, .black)).foregroundStyle(.white).outlined(Theme.navy, width: 1.5)
+            Text(day.title).font(Theme.font(20, .black)).foregroundStyle(Theme.ink)
             Spacer()
             if picking.on {
                 SmallPill(title: picking.ids.isSuperset(of: ids) ? "None" : "All \(ids.count)") { picking.toggleAll(ids) }
@@ -1102,13 +1290,13 @@ struct GalleryPanel: View {
         let ticked = picking.ids.contains(snap.id)
         return SnapThumb(snap: snap)
             .clipShape(RoundedRectangle(cornerRadius: 14))
-            .overlay(RoundedRectangle(cornerRadius: 14).stroke(ticked ? Theme.coral : Color.white, lineWidth: ticked ? 6 : 3))
+            .overlay(RoundedRectangle(cornerRadius: 14).stroke(ticked ? Theme.red : Color.white, lineWidth: ticked ? 6 : 3))
             .overlay(alignment: .topTrailing) {
                 if picking.on {
                     Image(systemName: ticked ? "checkmark.circle.fill" : "circle")
                         .font(.system(size: 26, weight: .black))
-                        .foregroundStyle(ticked ? Theme.coral : Color.white)
-                        .background(Circle().fill(ticked ? Color.white : Theme.navy.opacity(0.35)))
+                        .foregroundStyle(ticked ? Theme.red : Color.white)
+                        .background(Circle().fill(ticked ? Color.white : Theme.ink.opacity(0.35)))
                         .padding(6)
                 }
             }
@@ -1132,7 +1320,7 @@ struct SnapThumb: View {
     @State private var image: UIImage?
 
     var body: some View {
-        Color.white.opacity(0.35)
+        Theme.track
             .aspectRatio(4 / 3, contentMode: .fit)
             .overlay {
                 if let image { Image(uiImage: image).resizable().scaledToFill() }
@@ -1145,8 +1333,8 @@ struct SnapThumb: View {
 /// A small tappable pill for the gallery's select controls.
 struct SmallPill: View {
     let title: String
-    var color: Color = .white
-    var textColor: Color = Theme.navy
+    var color: Color = Theme.well
+    var textColor: Color = Theme.ink
     let action: () -> Void
 
     var body: some View {
@@ -1177,14 +1365,14 @@ struct GalleryBar: View {
         if !store.snaps.isEmpty {
             VStack(spacing: 10) {
                 if let status {
-                    Text(status).font(Theme.font(15, .heavy)).foregroundStyle(Theme.navy)
+                    Text(status).font(Theme.font(15, .heavy)).foregroundStyle(Theme.ink)
                         .multilineTextAlignment(.center)
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.horizontal, 14).padding(.vertical, 8)
                         .background(Capsule().fill(Theme.sun))
                 }
                 HStack(spacing: 10) {
-                    Text(summary).font(Theme.font(16, .heavy)).foregroundStyle(.white)
+                    Text(summary).font(Theme.font(16, .heavy)).foregroundStyle(Theme.ink)
                         .lineLimit(1).minimumScaleFactor(0.7)
                     Spacer(minLength: 4)
                     if picking.on {
@@ -1192,10 +1380,10 @@ struct GalleryBar: View {
                             picking.toggleAll(store.snaps.map(\.id))
                         }
                         .disabled(busy)
-                        SmallPill(title: "Done", color: Theme.coral, textColor: .white) { picking.on = false }
+                        SmallPill(title: "Done", color: Theme.ink, textColor: .white) { picking.on = false }
                             .disabled(busy)
                     } else {
-                        SmallPill(title: "Select", color: Theme.coral, textColor: .white) {
+                        SmallPill(title: "Select", color: Theme.ink, textColor: .white) {
                             status = nil
                             picking.on = true
                         }
@@ -1204,7 +1392,7 @@ struct GalleryBar: View {
                 if picking.on {
                     let n = picking.ids.count
                     HStack(spacing: 12) {
-                        ThemeButton(title: "Save \(n) to Photos", symbol: "square.and.arrow.down.fill", color: Theme.mint, textColor: Theme.navy) { save() }
+                        ThemeButton(title: "Save \(n)", symbol: "square.and.arrow.down.fill", look: .main) { save() }
                         // A new selection has to be confirmed afresh.
                         ConfirmButton(title: "Delete \(n)", armedTitle: "Tap to delete \(n)") { delete() }.id(picking.ids)
                     }
@@ -1215,7 +1403,7 @@ struct GalleryBar: View {
             .padding(.horizontal, 18).padding(.vertical, 12)
             .frame(maxWidth: 720)
             .frame(maxWidth: .infinity)
-            .background(Theme.navy.ignoresSafeArea(edges: .bottom))
+            .background(Color.white.ignoresSafeArea(edges: .bottom))
         }
     }
 
@@ -1278,14 +1466,14 @@ struct SnapshotPanel: View {
                 if let picture {
                     Image(uiImage: picture).resizable().scaledToFit()
                 } else {
-                    Color.white.opacity(0.35).aspectRatio(16 / 9, contentMode: .fit)
+                    Theme.track.aspectRatio(16 / 9, contentMode: .fit)
                 }
             }
             .clipShape(RoundedRectangle(cornerRadius: 18))
             .overlay(RoundedRectangle(cornerRadius: 18).stroke(Color.white, lineWidth: 4))
             .task { picture = await store.picture(snap) }
-            Text(snap.title).font(Theme.font(20, .black)).foregroundStyle(.white).outlined(Theme.navy, width: 1.5)
-            ThemeButton(title: "Save to Photos", symbol: "square.and.arrow.down.fill", color: Theme.mint, textColor: Theme.navy) {
+            Text(snap.title).font(Theme.font(20, .black)).foregroundStyle(Theme.ink)
+            ThemeButton(title: "Save to Photos", symbol: "square.and.arrow.down.fill", look: .main) {
                 store.saveToPhotos([snap.id]) { result in
                     switch result {
                     case .noAccess: status = "Allow Photos for Jom Snap! in iPhone Settings, then try again."
@@ -1297,9 +1485,9 @@ struct SnapshotPanel: View {
                 let image = Image(uiImage: picture)
                 ShareLink(item: image, preview: SharePreview("Jom Snap!", image: image)) {
                     Label("Share", systemImage: "square.and.arrow.up.fill")
-                        .font(Theme.font(20, .black)).foregroundStyle(.white)
-                        .padding(.vertical, 12).frame(maxWidth: .infinity)
-                        .background(Capsule().fill(Color(red: 0.25, green: 0.65, blue: 1)).overlay(Capsule().stroke(Color.white, lineWidth: 3)))
+                        .font(Theme.font(19, .black)).foregroundStyle(Theme.ink)
+                        .frame(maxWidth: .infinity, minHeight: 64)
+                        .panel(radius: 28, depth: 5)
                 }
             }
             ConfirmButton(title: "Delete") {
@@ -1308,7 +1496,7 @@ struct SnapshotPanel: View {
                 }
             }
             if let status {
-                Text(status).font(Theme.font(15, .heavy)).foregroundStyle(Theme.navy)
+                Text(status).font(Theme.font(15, .heavy)).foregroundStyle(Theme.ink)
                     .padding(10).background(Capsule().fill(Theme.sun))
             }
         }

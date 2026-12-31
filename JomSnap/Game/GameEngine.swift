@@ -50,6 +50,8 @@ final class GameEngine: ObservableObject {
     /// When the last snapshot was taken (CACurrentMediaTime), for the SNAP! shutter and word.
     @Published private(set) var snapAt: Double = -100
     @Published private(set) var scoreboardOrder: [Int] = []
+    /// Each player's best round of this match, for the prints on the winners' podium.
+    private(set) var bestSnaps: [Int: Snapshot] = [:]
     @Published private(set) var toast: String?
     @Published private(set) var round = 0
     @Published private(set) var totalRounds = 6
@@ -80,6 +82,8 @@ final class GameEngine: ObservableObject {
     /// phone is too hot, or nobody is in view).
     private(set) var cutout: PlayerCutout?
     private var cutoutAt: Double = 0
+    /// When the last camera frame was tracked.
+    private var lastTracked: Double = 0
     private let judgeQueue = DispatchQueue(label: "jomsnap.judge", qos: .userInitiated)
     private let faceQueue = DispatchQueue(label: "jomsnap.faces", qos: .utility)
     private var timer: Timer?
@@ -183,6 +187,7 @@ final class GameEngine: ObservableObject {
         isPaused = false
         items = []
         snapshot = nil
+        bestSnaps = [:]
         tracker.reset()
         players = []
         refindLooks = [:]
@@ -208,6 +213,7 @@ final class GameEngine: ObservableObject {
         // Only "Who's playing?" takes new people (up to 12 at once, so onlookers can't use up the 4 places
         // before the players are found). After that the players are locked.
         let identifying = phase == .identify
+        lastTracked = now
         tracker.update(poses: poses, now: now, allowNew: identifying, maxTracks: identifying ? 12 : 4,
                        aspect: CGFloat(image.width) / CGFloat(max(1, image.height)))
         for id in tracker.takeFoundByClothes() { Diagnostics.log("Player \(id + 1) found again by clothes") }
@@ -224,7 +230,7 @@ final class GameEngine: ObservableObject {
         }
         let world = settings.gameWorld && heat < 2
         // Kept through a missed moment, so the world doesn't flash back to the room.
-        if !world || now - cutoutAt > 0.6 { cutout = nil }
+        if !world || now - cutoutAt > 1.5 { cutout = nil }
         // The game world needs the players as often as the phone can cut them out; a line can wait longer.
         let every = world ? (heat > 0 ? 0.06 : 0) : (heat > 0 ? 0.2 : 0.08)
         guard !outlineMaker.busy, now - lastOutline > every else { return }
@@ -268,7 +274,9 @@ final class GameEngine: ObservableObject {
         }
         for i in list.indices {
             if let tr = tracker.tracks[list[i].id] {
-                let fresh = now - tr.lastSeen < 0.5
+                // Measured from the last camera frame, not the clock: when the phone stutters for a moment,
+                // nobody has left, and nobody may lose a round for it (up to 2 s; then the camera has stopped).
+                let fresh = lastTracked - tr.lastSeen < 0.5 && now - tr.lastSeen < 2
                 list[i].pose = fresh ? tr.pose : nil
                 list[i].lastSeen = tr.lastSeen
                 list[i].isAway = now - tr.lastSeen > 10
@@ -372,7 +380,14 @@ final class GameEngine: ObservableObject {
             }
             if elapsed >= phaseDuration { takeSnapshot() }
         case .snapshot:
-            if elapsed > 3 && judging { judging = false; finishJudging(outlines: [:], poses: [:], image: liveFrame) }
+            // The sharp cut-out takes too long (a hot or busy phone): score with the bodies and lines seen at the
+            // snap. Scoring without them gave everyone 0, "Not seen at the snap".
+            if elapsed > 3 && judging {
+                judging = false
+                Diagnostics.log("The snap's sharp lines took over 3 s: scored without them")
+                finishJudging(outlines: [:], poses: snapshot?.poses ?? [:], image: snapshot?.image ?? liveFrame,
+                              lines: snapshot?.outlines ?? [:], cutout: snapshot?.cutout)
+            }
         case .reveal:
             if elapsed >= phaseDuration { showScoreboard() }
         case .scoreboard:
@@ -541,12 +556,12 @@ final class GameEngine: ObservableObject {
         } else {
             // Kept short: upright, the hint card only fits about two lines of 50 letters.
             let who = mainPlayer.map { "\($0.name): " } ?? ""
-            let lead = who + "hold your hand on Let's play! for \(pickHoldText)."
+            let lead = who + "raise your hand and hold it on Let's play!"
             let extras = players.filter { seat($0) == .extra }.map(\.name)
             if !extras.isEmpty {
                 newHint = "Only 4 can play: \(Self.joined(extras)) \(extras.count == 1 ? "sits" : "sit") out. " + lead
             } else if seats.contains(.unknown) {
-                newHint = "Not a player yet? Add yourself on the phone first. " + lead
+                newHint = "New here? Add yourself on the phone. " + lead
             } else if seats.contains(.checking) {
                 newHint = "Everyone, look at the camera. " + lead
             } else {
@@ -640,8 +655,8 @@ final class GameEngine: ObservableObject {
         // Shorter next to the "Can't see" part, so the hint still fits.
         let who = mainPlayer.map { "\($0.name): " } ?? ""
         let pick = missing.isEmpty
-            ? who + "put your hand on a game and hold it there for \(pickHoldText)."
-            : who + "hold your hand on a game for \(pickHoldText)."
+            ? who + "raise your hand, move onto a game and hold for \(pickHoldText)."
+            : who + "hold on a game for \(pickHoldText)."
         let newHint: String
         if lightLevel < 0.14 {
             newHint = "It's too dark. Turn on a light, and face a window rather than standing against one."
@@ -1205,7 +1220,8 @@ final class GameEngine: ObservableObject {
 
     // MARK: - Game picker on the staging screen
     //
-    // The main player's real hand is the pointer: wherever it is on screen is what it touches.
+    // The main player's hand moves a pointer (their animal): `reachPoint` turns a comfortable arm's reach into the
+    // whole screen.
     // Holding it on a tile or an arrow for `pickHold` seconds (a setting, 3 to start with) picks it.
 
     @Published private(set) var menuCursor: CGPoint?
@@ -1226,6 +1242,7 @@ final class GameEngine: ObservableObject {
     @Published private(set) var menuHoverProgress: Double = 0
     @Published private(set) var menuOwner: Int?
     /// The hand pointer wears the main player's own color.
+    var pointerSlot: Int { players.first { $0.id == menuOwner }?.slot ?? 0 }
     var pointerColor: Color { players.first { $0.id == menuOwner }?.color ?? .white }
     /// Game picker, or a game's stage picker (every game has 10 stages, see Stages.swift).
     @Published private(set) var showingStages = false
@@ -1372,7 +1389,7 @@ final class GameEngine: ObservableObject {
         }
         ownerActiveAt = now
         if menuOwner != host.id { menuOwner = host.id }
-        let target = screenPoint(hand)
+        let target = reachPoint(hand, pose)
         let prev = smoothCursor ?? target
         let c = CGPoint(x: prev.x + (target.x - prev.x) * 0.35, y: prev.y + (target.y - prev.y) * 0.35)
         smoothCursor = c
@@ -1408,7 +1425,7 @@ final class GameEngine: ObservableObject {
 
     // MARK: - What's next, on the results screen
     //
-    // Like the staging screen: the camera is live, and the main player's hand picks from tiles along the top.
+    // Like the staging screen: the camera is live, and the main player's hand picks from buttons along the bottom.
 
     enum ResultsChoice: Hashable { case nextStage, playAgain, pickGame, finish }
 
@@ -1422,9 +1439,9 @@ final class GameEngine: ObservableObject {
 
     private func updateResults(_ now: Double) {
         if let main = mainPlayer {
-            setHint("\(main.name): put your hand on a choice and hold it there for \(pickHoldText).")
+            setHint("\(main.name): raise your hand, move onto a choice and hold for \(pickHoldText).")
         } else {
-            setHint("Put your hand on a choice and hold it there for \(pickHoldText).")
+            setHint("Raise your hand, move onto a choice and hold for \(pickHoldText).")
         }
         // A short wait first, so arms raised in celebration don't pick anything while the winner is announced.
         guard elapsed > 2.5 else { return }
@@ -1445,6 +1462,21 @@ final class GameEngine: ObservableObject {
         case .pickGame: openMenu()
         case .finish: goToTitle()
         }
+    }
+
+    /// Where a hand points on the screen: the space a person can comfortably reach, from a little above the head down
+    /// to the belly, stands for the whole screen. So the big buttons along the bottom are easy to reach from anywhere
+    /// in the room, for small children too, and nobody has to bend down or walk.
+    private func reachPoint(_ hand: CGPoint, _ pose: Pose) -> CGPoint {
+        guard let s = pose.shoulderMid else { return screenPoint(hand) }
+        let h = max(0.12, pose.height), a = max(0.2, frameAspect)
+        // The space sits a little to the side of the arm that points, so reaching across the body is never needed.
+        func far(_ j: Joint) -> CGFloat { pose[j].map { hypot($0.x - hand.x, $0.y - hand.y) } ?? 9 }
+        let shoulder = pose[far(.leftWrist) < far(.rightWrist) ? .leftShoulder : .rightShoulder]
+        let side: CGFloat = (shoulder?.x ?? s.x) < s.x ? -1 : 1
+        let x = 0.5 + ((hand.x - s.x) * a / h - side * 0.1) / 0.6
+        let y = (hand.y - (s.y - 0.3 * h)) / (0.5 * h)
+        return CGPoint(x: min(0.98, max(0.02, x)), y: min(0.97, max(0.03, y)))
     }
 
     /// A camera position (0...1) as a position on the screen players are watching (0...1).
@@ -1495,7 +1527,7 @@ final class GameEngine: ObservableObject {
 
     func startParty() {
         let n = activePlayers.count
-        let pool = ModeKind.allCases.filter { $0.minPlayers <= max(1, n) }
+        let pool = ModeKind.allCases.filter { $0 != .rhythmDodge && $0.minPlayers <= max(1, n) }
         partyQueue = Array(pool.shuffled().prefix(3))
         partyIndex = 0
         partyRoundsEach = max(2, settings.roundsPerMatch / 3)
@@ -1510,6 +1542,7 @@ final class GameEngine: ObservableObject {
             return
         }
         isParty = party
+        bestSnaps = [:]
         if !party { lastWasParty = false }
         if let kind { lastKind = kind }
         // Party games play each game's first stage without stars; a game started any other way without a
@@ -1562,7 +1595,7 @@ final class GameEngine: ObservableObject {
         for (id, o) in outlines {
             if let c = poses[id]?.center { lines[id] = BodyOutline(loops: o.shifted(to: c), center: c) }
         }
-        snapshot = Snapshot(image: image, items: items, poses: poses, results: [:], title: "", outlines: lines, cutout: cutout)
+        snapshot = Snapshot(image: image, items: items, poses: poses, results: [:], title: "", outlines: lines, cutout: cutout, world: worldArt)
         let bystanders = tracker.unassigned
         let world = settings.gameWorld
         let needsOutlines = mode.needsOutlines
@@ -1649,9 +1682,10 @@ final class GameEngine: ObservableObject {
             results[id] = r
         }
         items = mode.items(phase: .frozen, progress: 1)
-        let snap = Snapshot(image: image, items: items, poses: poses, results: results, title: "\(modeTitle) · Round \(round + 1)", outlines: lines, cutout: cutout)
+        let snap = Snapshot(image: image, items: items, poses: poses, results: results, title: "\(modeTitle) · Round \(round + 1)", outlines: lines, cutout: cutout, world: worldArt)
         snapshot = snap
         keep(snap)
+        for (id, r) in results where poses[id] != nil && r.total > (bestSnaps[id]?.results[id]?.total ?? Int.min) { bestSnaps[id] = snap }
         enter(.reveal)
         banner = ""
         if anyHit {
@@ -1672,6 +1706,9 @@ final class GameEngine: ObservableObject {
         guard elapsed >= from else { return nil }
         return min(1, (elapsed - from) / max(0.3, phaseDuration - from))
     }
+
+    /// The game world this round is played in.
+    var worldArt: String { WorldArt.world(stage.kind == mode.kind ? stage : GameStage(kind: mode.kind, index: 0), portrait: frameAspect < 1) }
 
     /// How many "o"s "Joooom" grows (each one plays a note).
     static let jomSteps = 12
@@ -1865,7 +1902,7 @@ final class GameEngine: ObservableObject {
 // MARK: - Screenshot demo (Debug builds only)
 
 /// Lets the simulator screenshot job show real screens without a camera. Started with the launch argument
-/// `-JomSnapDemo <title|identify|controls|staging|stages|missing|results|players|settings|gallery|galleryselect|crashlog|crashtest|dodge|game|intro>`,
+/// `-JomSnapDemo <title|identify|controls|staging|stages|missing|fix|results|players|settings|gallery|galleryselect|crashlog|crashtest|dodge|game|intro>`,
 /// `-JomSnapDemoPortrait YES|NO` and optionally `-JomSnapDemoAspect <width / height>`, `-JomSnapDemoRound <0-based round>`
 /// (dodge, game), `-JomSnapDemoMode <ModeKind raw value>` and `-JomSnapDemoStage <0-based stage>` (game, intro, stages),
 /// `-JomSnapDemoFreeze <0...1>` (game: hold the round that far into its live part), `-JomSnapDemoHold snap|scoreboard`
@@ -1900,6 +1937,7 @@ enum ScreenshotDemo {
         case "players": return .players
         case "settings", "crashlog": return .settings
         case "controls": return .home
+        case "fix": return .fixPlayer(2)
         case "gallery", "galleryselect": return .gallery
         default: return nil
         }
@@ -1934,11 +1972,12 @@ extension GameEngine {
         DispatchQueue.main.async { OrientationLock.refresh() }
         seedDemoProfiles()
         if scene.hasPrefix("gallery") { seedDemoSnaps() }
-        guard ["identify", "controls", "staging", "stages", "missing", "results", "dodge", "game", "intro"].contains(scene) else { return }
+        guard ["identify", "controls", "staging", "stages", "missing", "fix", "results", "dodge", "game", "intro"].contains(scene) else { return }
         startIdentify()
         let started = CACurrentMediaTime()
         var named = false
-        let t = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
+        // Half the camera's speed: the simulator is slow, and players it can't keep up with count as missing.
+        let t = Timer(timeInterval: 1.0 / 15.0, repeats: true) { [weak self] _ in
             guard let self else { return }
             let time = CACurrentMediaTime() - started
             self.demoFrame(time: time)
@@ -1989,14 +2028,20 @@ extension GameEngine {
         guard someoneHere() else { return }
         startMatch(.funnyFaces)
         for (i, score) in [14, 21, 9].enumerated() where i < players.count { players[i].score = score }
+        // A best snap each, for the prints on the podium.
+        let poses = players.indices.map { Self.demoFullPose(x: [0.5, 0.25, 0.75][$0 % 3], dance: $0 % 3, time: 0.2) }
+        let picture = Self.demoPicture(CGSize(width: 1280, height: 720), poses)
+        for (i, p) in players.enumerated() {
+            bestSnaps[p.id] = Snapshot(image: picture, items: [], poses: [p.id: poses[i]], results: [:], title: "")
+        }
         endMatch()
     }
 
-    /// Sample players, using the crew art as their photos.
+    /// Sample players, with animals for photos.
     private func seedDemoProfiles() {
         let store = ProfileStore.shared
         guard store.profiles.isEmpty else { return }
-        for (name, art) in [("Mei", "CrewFox"), ("Arjun", "CrewGreen"), ("Sofia", "CrewPurple"), ("Ben", "CrewPanda"), ("Aiko", "CrewChick"), ("Leo", "CrewPink")] {
+        for (name, art) in [("Mei", "PalTiger"), ("Arjun", "PalOrangutan"), ("Sofia", "PalMousedeer"), ("Ben", "PalSunBear"), ("Aiko", "PalHornbill"), ("Leo", "PalTapir")] {
             if let img = UIImage(named: art)?.cgImage { _ = store.add(name: name, photo: img, signatures: []) }
         }
     }
@@ -2005,7 +2050,6 @@ extension GameEngine {
     private func seedDemoSnaps() {
         let games = ModeKind.allCases
         for i in 0..<14 {
-            let room = Self.demoRoom(CGSize(width: 1280, height: 720))
             var poses: [Int: Pose] = [:], results: [Int: RoundResult] = [:]
             for (n, x) in [0.25, 0.5, 0.75].enumerated() {
                 poses[n] = Self.demoFullPose(x: CGFloat(x), dance: (i + n) % 3, time: Double(i) * 0.7)
@@ -2013,6 +2057,7 @@ extension GameEngine {
                 r.total = (i * 3 + n * 4) % 11
                 results[n] = r
             }
+            let room = Self.demoPicture(CGSize(width: 1280, height: 720), poses.keys.sorted().compactMap { poses[$0] })
             let snap = Snapshot(image: room, items: [], poses: poses, results: results,
                                 title: "\(games[i % games.count].title) · Round \(i % 6 + 1)")
             let date = Date().addingTimeInterval(-Double(i) * 60 - Double(i / 5) * 86_400)
@@ -2033,15 +2078,16 @@ extension GameEngine {
             demoCrowdFrame(time: time)
             return
         }
-        let image = Self.demoRoom(size)
         let xs: [CGFloat] = portrait ? [0.22, 0.5, 0.78] : [0.25, 0.5, 0.75]
-        // Who's playing: on Let's play!. Staging: on the middle game. Results: on Play again (the first tile).
-        let target: CGPoint
+        // Where the main player's hand points on the screen. Who's playing: Let's play!. Staging: the middle game.
+        // Results: the first choice.
+        let spot: CGRect
         switch phase {
-        case .identify: target = portrait ? CGPoint(x: 0.5, y: 0.19) : CGPoint(x: 0.5, y: 0.27)
-        case .results: target = portrait ? CGPoint(x: 0.33, y: 0.18) : CGPoint(x: 0.35, y: 0.27)
-        default: target = portrait ? CGPoint(x: 0.66, y: 0.18) : CGPoint(x: 0.5, y: 0.27)
+        case .identify: spot = IdentifyLayout.goRect(portrait: portrait)
+        case .results: spot = ResultsLayout.rect(0, count: 4, portrait: portrait)
+        default: spot = MenuLayout.rect(2, count: portrait ? 6 : 5, portrait: portrait)
         }
+        let target = Self.demoHand(x: xs[1], portrait: portrait, at: CGPoint(x: spot.midX, y: spot.midY))
         // Never long enough to pick it.
         let onTile = time.truncatingRemainder(dividingBy: 4.0) < pickHold * 0.8
         var poses: [Pose] = []
@@ -2063,7 +2109,7 @@ extension GameEngine {
                 poses.append(Self.demoPose(x: x, portrait: portrait, point: i == 1 && onTile ? target : nil))
             }
         }
-        ingest(image, poses, 0.6)
+        ingest(Self.demoPicture(size, poses), poses, 0.6)
     }
 
     // MARK: The crowd demo
@@ -2094,6 +2140,40 @@ extension GameEngine {
     /// Frames each demo player was seen, and on the right, wrong or no body.
     private static var demoScore = (seen: 0, right: 0, wrong: 0)
 
+    /// One painted person. The canvas is in picture heights, top-left origin.
+    private static func paint(_ pose: Pose, _ look: DemoPerson, aspect: CGFloat, in ctx: CGContext) {
+        let skin = UIColor(red: 0.85, green: 0.65, blue: 0.52, alpha: 1)
+        let hipY = pose.hipMid?.y ?? 0, neckY = pose[.neck]?.y ?? 0
+        let limbs = OutlineMath.limbs(pose, aspect: aspect)
+        func paint(_ color: UIColor, _ pick: (OutlineMath.Limb) -> Bool) {
+            ctx.setStrokeColor(color.cgColor)
+            for l in limbs where pick(l) {
+                ctx.setLineWidth(l.r * 2)
+                ctx.move(to: l.a)
+                ctx.addLine(to: CGPoint(x: l.b.x, y: l.b.y + 0.0001))
+                ctx.strokePath()
+            }
+        }
+        let r = pose.height
+        paint(look.legs) { max($0.a.y, $0.b.y) > hipY + 0.02 && $0.r > 0.03 * r }
+        paint(skin) { $0.r < 0.03 * r || ($0.a.y < neckY && $0.r > 0.055 * r) || ($0.r < 0.035 * r && $0.r > 0.0335 * r) }
+        paint(look.top) { $0.r >= 0.04 * r && $0.a.y >= neckY - 0.001 && max($0.a.y, $0.b.y) <= hipY + 0.001 }
+    }
+
+    /// The room with painted people standing where the poses are, so the pictures show what a camera would see.
+    private static func demoPicture(_ size: CGSize, _ poses: [Pose]) -> CGImage {
+        let room = demoRoom(size)
+        let w = Int(size.width), h = Int(size.height)
+        guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                  space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return room }
+        ctx.draw(room, in: CGRect(x: 0, y: 0, width: w, height: h))
+        ctx.translateBy(x: 0, y: CGFloat(h))
+        ctx.scaleBy(x: CGFloat(h), y: -CGFloat(h))
+        ctx.setLineCap(.round)
+        for (i, p) in poses.enumerated() { paint(p, demoCast[i % demoCast.count], aspect: size.width / size.height, in: ctx) }
+        return ctx.makeImage() ?? room
+    }
+
     /// Draws painted people in a room, and hides whoever the walker covers, like the body tracker would.
     private func demoCrowdFrame(time: Double) {
         let size = CGSize(width: 1280, height: 720), aspect = size.width / size.height
@@ -2119,25 +2199,9 @@ extension GameEngine {
         ctx.translateBy(x: 0, y: CGFloat(h))
         ctx.scaleBy(x: CGFloat(h), y: -CGFloat(h))
         ctx.setLineCap(.round)
-        let skin = UIColor(red: 0.85, green: 0.65, blue: 0.52, alpha: 1)
         // The ones at the back first.
         for d in drawn.sorted(by: { Self.demoCast[$0.who].foot < Self.demoCast[$1.who].foot }) {
-            let look = Self.demoCast[d.who]
-            let hipY = d.pose.hipMid?.y ?? 0, neckY = d.pose[.neck]?.y ?? 0
-            let limbs = OutlineMath.limbs(d.pose, aspect: aspect)
-            func paint(_ color: UIColor, _ pick: (OutlineMath.Limb) -> Bool) {
-                ctx.setStrokeColor(color.cgColor)
-                for l in limbs where pick(l) {
-                    ctx.setLineWidth(l.r * 2)
-                    ctx.move(to: l.a)
-                    ctx.addLine(to: CGPoint(x: l.b.x, y: l.b.y + 0.0001))
-                    ctx.strokePath()
-                }
-            }
-            let r = d.pose.height
-            paint(look.legs) { max($0.a.y, $0.b.y) > hipY + 0.02 && $0.r > 0.03 * r }
-            paint(skin) { $0.r < 0.03 * r || ($0.a.y < neckY && $0.r > 0.055 * r) || ($0.r < 0.035 * r && $0.r > 0.0335 * r) }
-            paint(look.top) { $0.r >= 0.04 * r && $0.a.y >= neckY - 0.001 && max($0.a.y, $0.b.y) <= hipY + 0.001 }
+            Self.paint(d.pose, Self.demoCast[d.who], aspect: aspect, in: ctx)
         }
         guard let image = ctx.makeImage() else { return }
         let px = data.assumingMemoryBound(to: UInt8.self)
@@ -2204,16 +2268,33 @@ extension GameEngine {
         fmt.scale = 1
         let img = UIGraphicsImageRenderer(size: size, format: fmt).image { ctx in
             let cg = ctx.cgContext
-            let colors = [UIColor(red: 0.55, green: 0.47, blue: 0.4, alpha: 1).cgColor,
-                          UIColor(red: 0.32, green: 0.27, blue: 0.24, alpha: 1).cgColor] as CFArray
-            let g = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: [0, 1])!
-            cg.drawLinearGradient(g, start: .zero, end: CGPoint(x: 0, y: size.height), options: [])
-            UIColor(red: 0.25, green: 0.2, blue: 0.17, alpha: 1).setFill()
-            cg.fill(CGRect(x: 0, y: size.height * 0.78, width: size.width, height: size.height * 0.22))
+            func box(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat, _ r: CGFloat, _ g: CGFloat, _ b: CGFloat, round: CGFloat = 0) {
+                UIColor(red: r, green: g, blue: b, alpha: 1).setFill()
+                cg.addPath(CGPath(roundedRect: CGRect(x: x * size.width, y: y * size.height, width: w * size.width, height: h * size.height),
+                                  cornerWidth: round * size.height, cornerHeight: round * size.height, transform: nil))
+                cg.fillPath()
+            }
+            // A plain living room: wall, floor, window, two pictures and a sofa.
+            box(0, 0, 1, 1, 0.85, 0.87, 0.8)
+            box(0, 0.76, 1, 0.24, 0.72, 0.56, 0.42)
+            box(0, 0.745, 1, 0.02, 0.95, 0.95, 0.92)
+            box(0.04, 0.12, 0.13, 0.36, 0.97, 0.97, 0.95, round: 0.01)
+            box(0.05, 0.14, 0.11, 0.32, 0.62, 0.8, 0.92)
+            box(0.84, 0.16, 0.09, 0.2, 0.96, 0.75, 0.45, round: 0.01)
+            box(0.3, 0.5, 0.4, 0.24, 0.3, 0.5, 0.58, round: 0.04)
+            box(0.27, 0.6, 0.46, 0.19, 0.36, 0.57, 0.65, round: 0.04)
         }
         let c = img.cgImage!
         roomCache[size.width] = c
         return c
+    }
+
+    /// Where the hand has to be for `reachPoint` to land on a spot of the screen (the same sums, backwards).
+    private static func demoHand(x: CGFloat, portrait: Bool, at spot: CGPoint) -> CGPoint {
+        let body = demoPose(x: x, portrait: portrait, point: nil)
+        guard let s = body.shoulderMid else { return spot }
+        let h = max(0.12, body.height), a: CGFloat = portrait ? 720.0 / 1280 : 1280.0 / 720
+        return CGPoint(x: s.x + ((spot.x - 0.5) * 0.6 + 0.1) * h / a, y: s.y - 0.3 * h + spot.y * 0.5 * h)
     }
 
     /// An upper-body pose in camera-picture units. With `point`, the main hand reaches to that spot.

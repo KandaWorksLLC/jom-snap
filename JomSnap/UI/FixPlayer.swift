@@ -10,17 +10,16 @@ struct FixPlayerPanel: View {
     /// The tapped person had left the picture.
     @State private var gone = false
 
-    private let ink = Color(red: 0.13, green: 0.11, blue: 0.2)
-
     private var player: Player? { engine.players.first { $0.id == playerID } }
 
     var body: some View {
         VStack(spacing: 16) {
+            if let player { BuddyView(slot: player.slot, size: 84, border: false) }
             Text("Which one is \(player?.name ?? "this player")?")
-                .font(Theme.font(25, .black)).foregroundStyle(ink)
+                .font(Theme.font(25, .black)).foregroundStyle(Theme.ink)
                 .multilineTextAlignment(.center)
             Text(hint)
-                .font(Theme.font(16)).foregroundStyle(ink.opacity(0.7))
+                .font(Theme.font(16)).foregroundStyle(Theme.soft)
                 .multilineTextAlignment(.center)
             if let still { picture(still) }
             ThemeButton(title: "New picture", symbol: "camera.fill") {
@@ -29,6 +28,8 @@ struct FixPlayerPanel: View {
             }
         }
         .onAppear { if still == nil { still = engine.whoStill() } }
+        // Opened before the camera had a picture.
+        .onChange(of: engine.liveFrame != nil && engine.playersLocked) { _, ready in if ready, still == nil { still = engine.whoStill() } }
     }
 
     private var hint: String {
@@ -48,6 +49,8 @@ struct FixPlayerPanel: View {
                 }
             }
             .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+            .padding(8)
+            .panel(radius: 32, depth: 5)
     }
 
     private func frame(_ b: GameEngine.WhoStill.Body, _ size: CGSize) -> some View {
@@ -56,12 +59,12 @@ struct FixPlayerPanel: View {
         let w = max(44, b.box.width * size.width), h = max(44, b.box.height * size.height)
         return Button { choose(b) } label: {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill((who?.color ?? .white).opacity(0.14))
-                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(who?.color ?? .white, lineWidth: 4))
+                .fill((who?.color ?? .white).opacity(0.18))
+                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(who?.color ?? .white, lineWidth: 5))
                 .overlay(alignment: .top) {
                     if let who {
                         Text(who.name)
-                            .font(Theme.font(13, .black)).foregroundStyle(Color.white)
+                            .font(Theme.font(15, .black)).foregroundStyle(PlayerPalette.text(who.slot))
                             .lineLimit(1).fixedSize()
                             .padding(.horizontal, 8).padding(.vertical, 3)
                             .background(Capsule().fill(who.color))
@@ -70,7 +73,7 @@ struct FixPlayerPanel: View {
                 }
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressButtonStyle())
         .accessibilityLabel(who?.name ?? "Someone who isn’t playing")
         .frame(width: w, height: h)
         .position(x: b.box.midX * size.width, y: b.box.midY * size.height)
