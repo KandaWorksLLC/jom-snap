@@ -380,7 +380,14 @@ final class GameEngine: ObservableObject {
             }
             if elapsed >= phaseDuration { takeSnapshot() }
         case .snapshot:
-            if elapsed > 3 && judging { judging = false; finishJudging(outlines: [:], poses: [:], image: liveFrame) }
+            // The sharp cut-out takes too long (a hot or busy phone): score with the bodies and lines seen at the
+            // snap. Scoring without them gave everyone 0, "Not seen at the snap".
+            if elapsed > 3 && judging {
+                judging = false
+                Diagnostics.log("The snap's sharp lines took over 3 s: scored without them")
+                finishJudging(outlines: [:], poses: snapshot?.poses ?? [:], image: snapshot?.image ?? liveFrame,
+                              lines: snapshot?.outlines ?? [:], cutout: snapshot?.cutout)
+            }
         case .reveal:
             if elapsed >= phaseDuration { showScoreboard() }
         case .scoreboard:
