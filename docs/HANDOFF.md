@@ -44,7 +44,7 @@ Kelvin asked for a polished, Nintendo-like redesign at the level of a commercial
 - Rhythm Dodge is out of the pickers and Party mode (Kelvin was happy to remove it); its code is still there.
 - Losing the TV mid-game pauses the game with a card on the phone. The phone's screen dims during rounds.
 - **Checked**: Linux type check and `tools/art/check-names.sh` only.
-- This branch now carries everything unreleased: PR 4 (tracking, Tug of War) and PR 5 (snap gallery) are merged in, and their threads are closed. The first Xcode compile and the screenshots happen here. GitHub jobs were stuck in the queue on 2026-12-30; that may be a fault at GitHub, not the used-up credit.
+- PR 4 (tracking, Tug of War) and PR 5 (snap gallery) are in `main` and in the 1.14.0 build, with the old look. This branch has them too, plus `main`'s version bump. It needs its own version before a release.
 - **Unverified, all of it needs a screen**: nothing has been compiled by Xcode or seen running. First, when GitHub jobs start again: `[compile]`, then `[shots]`, and compare every screen with the mockups (text fit, upright layouts, the how-to pictures on their stages, players on the podium). On Kelvin's phone: how the reach pointer feels, the cutout's edges in the market, heat, and memory with the larger pictures.
 
 ## On the branch after 1.13.0 (unreleased): Kelvin's crash logs (2026-12-12)
