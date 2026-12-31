@@ -304,7 +304,8 @@ struct ResultsOverlay: View {
     }
 
     private func button(_ choice: GameEngine.ResultsChoice, main: Bool, ring: Color?) -> some View {
-        let s = portrait ? scale * 0.8 : scale
+        // Four in a row only fit when they are a little smaller.
+        let s = scale * (portrait ? 0.8 : (choices.count > 3 ? 0.72 : 0.82))
         switch choice {
         case .nextStage: return BigButton(title: "Next stage", symbol: "play.fill", main: main, scale: s, ring: ring)
         case .playAgain: return BigButton(title: "Play again", symbol: "arrow.clockwise", main: main, scale: s, ring: ring)

@@ -18,6 +18,10 @@ private struct TopCutoutKey: EnvironmentKey {
     static let defaultValue: CGFloat = 0
 }
 
+private struct SideCutoutKey: EnvironmentKey {
+    static let defaultValue: CGFloat = 0
+}
+
 extension EnvironmentValues {
     /// The game screen is upright (tabletop mode held in portrait).
     var portraitLayout: Bool {
@@ -35,6 +39,13 @@ extension EnvironmentValues {
     var topCutout: CGFloat {
         get { self[TopCutoutKey.self] }
         set { self[TopCutoutKey.self] = newValue }
+    }
+
+    /// How far the Dynamic Island or notch reaches in from the side when the phone lies down, in points (0 on the TV).
+    /// iOS gives the same on both sides, so nothing moves when the phone is turned round.
+    var sideCutout: CGFloat {
+        get { self[SideCutoutKey.self] }
+        set { self[SideCutoutKey.self] = newValue }
     }
 
     /// The part of the camera world that is on screen (normalized). The world fills the screen, so a screen of
@@ -338,6 +349,7 @@ struct StagingOverlay: View {
     let size: CGSize
     @Environment(\.portraitLayout) private var portrait
     @Environment(\.topCutout) private var cutout
+    @Environment(\.sideCutout) private var side
     /// What the scene shows once the hand has moved off the tiles: the last one it was on.
     @State private var lastPick: Pick?
 
@@ -364,10 +376,10 @@ struct StagingOverlay: View {
                 .id(hero)
                 .transition(.opacity)
             info
-                .padding(.leading, 30 * scale)
+                .padding(.leading, max(30 * scale, side + 8))
                 .padding(.top, portrait ? max(86 * scale, cutout + 8) : 28 * scale)
             team
-                .padding(.trailing, 30 * scale)
+                .padding(.trailing, max(30 * scale, side))
                 // Upright, the phone's gear button is in the corner.
                 .padding(.top, portrait ? max(330 * scale, cutout + 240 * scale) : 28 * scale)
                 .frame(width: size.width, alignment: .trailing)
@@ -455,7 +467,7 @@ struct StagingOverlay: View {
             .padding(6 * scale)
             .panel(radius: 30 * scale, depth: 7 * scale)
             // The phone's own gear button sits in this corner when the game is on the phone.
-            .padding(.trailing, engine.tvConnected || portrait ? 0 : 66)
+            .padding(.trailing, engine.tvConnected || portrait ? 0 : 84)
             MirrorView(engine: engine, height: 132 * scale)
         }
     }
@@ -647,18 +659,28 @@ struct IdentifyOverlay: View {
     var onPlayers: (() -> Void)?
     @Environment(\.portraitLayout) private var portrait
     @Environment(\.topCutout) private var cutout
+    @Environment(\.sideCutout) private var side
 
     private var team: [Player] { engine.identifyTeam }
 
     var body: some View {
         ZStack(alignment: .topLeading) {
-            VStack(alignment: .leading, spacing: 14 * scale) {
-                PillBanner(text: "Who’s playing?", size: 42 * scale)
-                HintPill(text: engine.hint, scale: scale)
-                    .padding(.horizontal, -40 * scale)
-                    .frame(maxWidth: 620 * scale, alignment: .leading)
+            // Side by side when there is room, so the hint never covers the tags over people's heads.
+            let title = PillBanner(text: "Who’s playing?", size: 42 * scale)
+            let hint = HintPill(text: engine.hint, scale: scale)
+                .padding(.horizontal, -40 * scale)
+                .frame(maxWidth: 600 * scale, alignment: .leading)
+            Group {
+                if portrait {
+                    VStack(alignment: .leading, spacing: 14 * scale) { title; hint }
+                        .padding(.trailing, onPlayers == nil ? 0 : 82)
+                } else {
+                    HStack(spacing: 14 * scale) { title.fixedSize(); hint }
+                        // The phone's gear button is in the other corner.
+                        .padding(.trailing, onPlayers == nil ? 0 : side + 84)
+                }
             }
-            .padding(.leading, 30 * scale)
+            .padding(.leading, max(30 * scale, side + 8))
             .padding(.top, portrait ? max(80 * scale, cutout + 8) : 28 * scale)
 
             seats
@@ -677,7 +699,8 @@ struct IdentifyOverlay: View {
 
     /// Four places: the players found, in the order they will be locked, then open ones.
     private var seats: some View {
-        let w = portrait ? (size.width - 60 * scale - 12 * scale) / 2 : min(212 * scale, (size.width * 0.71 - 66 * scale) / 4)
+        let left = max(30 * scale, side + 8)
+        let w = portrait ? (size.width - 60 * scale - 12 * scale) / 2 : min(212 * scale, (size.width * 0.73 - left - 46 * scale) / 4)
         let cells = ForEach(0..<4, id: \.self) { i in
             if i < team.count {
                 SeatCard(slot: team[i].slot, name: team[i].name, width: w, scale: scale)
@@ -693,7 +716,7 @@ struct IdentifyOverlay: View {
                     .frame(width: size.width, height: size.height * 0.845, alignment: .bottom)
             } else {
                 HStack(spacing: 12 * scale) { cells }
-                    .padding(.leading, 30 * scale)
+                    .padding(.leading, left)
                     .padding(.bottom, 30 * scale)
                     .frame(width: size.width, height: size.height, alignment: .bottomLeading)
             }
@@ -720,14 +743,14 @@ struct SeatCard: View {
 
     var body: some View {
         HStack(spacing: 10 * scale) {
-            BuddyView(slot: slot, size: 62 * scale, border: false)
+            BuddyView(slot: slot, size: 56 * scale, border: false)
             VStack(alignment: .leading, spacing: 0) {
                 Text(name).font(Theme.font(27 * scale, .black)).foregroundStyle(Theme.ink)
                 Text(PlayerPalette.buddy(slot).title).font(Theme.font(17 * scale, .heavy)).foregroundStyle(Theme.soft)
             }
             .lineLimit(1).minimumScaleFactor(0.6)
             Spacer(minLength: 0)
-            FoundTick(size: 28 * scale)
+            FoundTick(size: 24 * scale)
         }
         .padding(.horizontal, 12 * scale)
         .frame(width: width, height: 86 * scale)
@@ -809,7 +832,7 @@ struct TitleOverlay: View {
             Backdrop(name: portrait ? WorldArt.titleTall : WorldArt.title, size: size)
             VStack(spacing: 0) {
                 TitleLogo(width: min(size.width * (portrait ? 0.9 : 0.54), size.height * (portrait ? 0.6 : 0.96)))
-                    .padding(.top, portrait ? max(110 * scale, cutout + 60 * scale) : 28 * scale)
+                    .padding(.top, portrait ? max(110 * scale, cutout + 80) : 28 * scale)
                 Spacer(minLength: 0)
                 if onTV {
                     PillBanner(text: "Press Play on the phone", size: 34 * scale)

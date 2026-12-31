@@ -138,8 +138,10 @@ struct WallView: View {
                 }
             }
             // Where to stand: a ghost of each cut-out at its real position, in its player's color.
-            ctx.drawLayer { layer in
-                layer.opacity = solid ? 0.3 : 0.6
+            // The whole layer is see-through, not each limb, or every joint shows as a darker blot.
+            var ghost = ctx
+            ghost.opacity = solid ? 0.3 : 0.6
+            ghost.drawLayer { layer in
                 for (path, w, k) in holePath() {
                     layer.stroke(path, with: .color(color(k)), style: StrokeStyle(lineWidth: w, lineCap: .round, lineJoin: .round))
                 }
@@ -147,11 +149,12 @@ struct WallView: View {
             guard solid else { return }
             // The wall rushes in from far away, growing to full size at the snapshot.
             let s = 0.3 + 0.7 * CGFloat(approach)
-            ctx.drawLayer { layer in
+            var front = ctx
+            front.opacity = 0.55 + 0.4 * approach
+            front.drawLayer { layer in
                 layer.translateBy(x: sz.width / 2, y: sz.height / 2)
                 layer.scaleBy(x: s, y: s)
                 layer.translateBy(x: -sz.width / 2, y: -sz.height / 2)
-                layer.opacity = 0.55 + 0.4 * approach
                 let full = CGRect(origin: .zero, size: sz)
                 layer.fill(Path(full), with: .linearGradient(Gradient(colors: wall.colors), startPoint: .zero, endPoint: CGPoint(x: 0, y: sz.height)))
                 // Blocks: bricks, planks, ice, stones or panels.

@@ -74,8 +74,8 @@ jobs:
 
       - name: Take screenshots
         # The crash log shots and the crash test add about three minutes to the Dodge & Grab clips.
-        timeout-minutes: 25
-        # A commit message with [quick] skips the crash test and the Dodge & Grab clips (about 6 minutes).
+        timeout-minutes: 32
+        # A commit message with [quick] skips the crash test, the Dodge & Grab clips, the crowd, Statue Tag in motion and the iPhone Duo's shapes.
         env:
           QUICK: ${{ contains(github.event.head_commit.message, '[quick]') }}
         run: |
@@ -103,14 +103,14 @@ jobs:
           # Who's playing?: two saved players found, one person who isn't a saved player.
           shot 18-identify-landscape identify NO 10
           shot 19-identify-portrait identify YES 10
-          shot 20-identify-duo-landscape identify NO 10 1.42
+          [ "$QUICK" = true ] || shot 20-identify-duo-landscape identify NO 10 1.42
           shot 21-identify-phone-controls controls YES 10
           # The game picker a few seconds after the player on the right walked out of view.
           shot 22-missing-player-landscape missing NO 12
           # Finding a lost player by tapping them in a still picture on the phone.
           shot 48-fix-player-portrait fix YES 12
-          shot 03-title-duo-landscape title NO 8 1.42
-          shot 04-title-duo-portrait title YES 8 0.704
+          [ "$QUICK" = true ] || shot 03-title-duo-landscape title NO 8 1.42
+          [ "$QUICK" = true ] || shot 04-title-duo-portrait title YES 8 0.704
           shot 05-staging-landscape staging NO 9
           shot 06-staging-portrait staging YES 9
           shot 07-staging-duo-landscape staging NO 9 1.42
@@ -119,11 +119,11 @@ jobs:
           # The snap gallery with sample snaps over three days, and with some of them selected.
           shot 45-gallery-portrait gallery YES 12
           shot 46-gallery-select-portrait galleryselect YES 8
-          shot 47-gallery-select-landscape galleryselect NO 8
+          [ "$QUICK" = true ] || shot 47-gallery-select-landscape galleryselect NO 8
           shot 10-results-landscape results NO 11
           shot 11-results-portrait results YES 11
-          shot 15-crashlog-landscape crashlog NO 8
-          shot 16-crashlog-portrait crashlog YES 8
+          [ "$QUICK" = true ] || shot 15-crashlog-landscape crashlog NO 8
+          [ "$QUICK" = true ] || shot 16-crashlog-portrait crashlog YES 8
           # 1.12: stage pickers, a get-ready card, and a round of every game (played the TV way) at a stage that
           # shows its art. The game scene holds round 1 half way through its live part, so the picture is taken mid-play
           # however long the launch takes. gshot <name> <scene> <game> <0-based stage> <seconds to wait>
@@ -150,7 +150,6 @@ jobs:
           gshot 37-potato game hotPotato 4 16
           gshot 38-band game rubberBand 4 16
           gshot 39-team game teamShape 2 16
-          gshot 40-rhythm game rhythmDodge 6 16
           gshot 41-boss game bossBattle 8 16
           gshot 42-save game superSave 2 16
           gshot 43-pals game popUpPals 4 16
@@ -177,6 +176,16 @@ jobs:
           hshot 57-points-dodge boxDodge 4 32 -JomSnapDemoHold scoreboard
           hshot 58-points-boss bossBattle 8 32 -JomSnapDemoHold scoreboard
           hshot 59-points-statue statueTag 3 40 -JomSnapDemoHold scoreboard
+          # The game world: players cut out of the room and standing in the night market, on a TV's shape of screen.
+          hshot 70-world-dodge boxDodge 0 16 -JomSnapDemoFreeze 0.5 -JomSnapDemoWorld YES -JomSnapDemoAspect 1.7778
+          hshot 71-world-tug tugOfWar 2 16 -JomSnapDemoFreeze 0.5 -JomSnapDemoWorld YES -JomSnapDemoAspect 1.7778
+          hshot 72-world-statue statueTag 2 16 -JomSnapDemoFreeze 0.4 -JomSnapDemoWorld YES -JomSnapDemoAspect 1.7778
+          hshot 73-world-boss bossBattle 0 16 -JomSnapDemoFreeze 0.5 -JomSnapDemoWorld YES -JomSnapDemoAspect 1.7778
+          hshot 74-world-points boxDodge 0 32 -JomSnapDemoHold scoreboard -JomSnapDemoWorld YES -JomSnapDemoAspect 1.7778
+          if [ "$QUICK" = "true" ]; then
+            DATA=$(xcrun simctl get_app_container "$SIM" "$BID" data) && mkdir -p shots/logs && cp -R "$DATA/Documents/Logs/." shots/logs/ || true
+            ls -la shots; exit 0
+          fi
           # Five people watching, one walking in front of the players: outlines and tracking in a crowd. The game's
           # log says how often each player was on the right body ("Crowd demo").
           xcrun simctl terminate "$SIM" "$BID" 2>/dev/null || true
@@ -198,10 +207,6 @@ jobs:
             xcrun simctl io "$SIM" screenshot "shots/60-statue-$k.png" && sips -r 270 "shots/60-statue-$k.png" >/dev/null
             sleep 1.5
           done
-          if [ "$QUICK" = "true" ]; then
-            DATA=$(xcrun simctl get_app_container "$SIM" "$BID" data) && mkdir -p shots/logs && cp -R "$DATA/Documents/Logs/." shots/logs/ || true
-            ls -la shots; exit 0
-          fi
           # Crash on purpose, then reopen Settings: the game's own log should hold the crash and its date.
           xcrun simctl terminate "$SIM" "$BID" 2>/dev/null || true
           xcrun simctl launch "$SIM" "$BID" -JomSnapDemo crashtest -JomSnapDemoPortrait NO -JomSnapDemoAspect 0

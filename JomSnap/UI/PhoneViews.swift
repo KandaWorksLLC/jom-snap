@@ -21,7 +21,7 @@ struct PhoneRootView: View {
                                onPlayers: { panel = .players }, onGallery: { panel = .gallery })
                 GearButton { panel = engine.phase == .title ? .settings : .home }
                     // The scores are at the top while playing, so the button moves to the bottom corner.
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: engine.phase.inRound ? .bottomTrailing : .topTrailing)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: engine.phase.inRound && engine.phase != .modeIntro ? .bottomTrailing : .topTrailing)
                     .padding(.vertical, 14)
                     .padding(.trailing, 20)
                 if lostTV && engine.isPaused { lostCard }
@@ -1392,7 +1392,7 @@ struct GalleryBar: View {
                 if picking.on {
                     let n = picking.ids.count
                     HStack(spacing: 12) {
-                        ThemeButton(title: "Save \(n) to Photos", symbol: "square.and.arrow.down.fill", look: .main) { save() }
+                        ThemeButton(title: "Save \(n)", symbol: "square.and.arrow.down.fill", look: .main) { save() }
                         // A new selection has to be confirmed afresh.
                         ConfirmButton(title: "Delete \(n)", armedTitle: "Tap to delete \(n)") { delete() }.id(picking.ids)
                     }

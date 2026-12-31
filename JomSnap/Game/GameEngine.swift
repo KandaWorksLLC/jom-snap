@@ -2015,6 +2015,12 @@ extension GameEngine {
         guard someoneHere() else { return }
         startMatch(.funnyFaces)
         for (i, score) in [14, 21, 9].enumerated() where i < players.count { players[i].score = score }
+        // A best snap each, for the prints on the podium.
+        let poses = players.indices.map { Self.demoFullPose(x: [0.5, 0.25, 0.75][$0 % 3], dance: $0 % 3, time: 0.2) }
+        let picture = Self.demoPicture(CGSize(width: 1280, height: 720), poses)
+        for (i, p) in players.enumerated() {
+            bestSnaps[p.id] = Snapshot(image: picture, items: [], poses: [p.id: poses[i]], results: [:], title: "")
+        }
         endMatch()
     }
 
@@ -2031,7 +2037,6 @@ extension GameEngine {
     private func seedDemoSnaps() {
         let games = ModeKind.allCases
         for i in 0..<14 {
-            let room = Self.demoRoom(CGSize(width: 1280, height: 720))
             var poses: [Int: Pose] = [:], results: [Int: RoundResult] = [:]
             for (n, x) in [0.25, 0.5, 0.75].enumerated() {
                 poses[n] = Self.demoFullPose(x: CGFloat(x), dance: (i + n) % 3, time: Double(i) * 0.7)
@@ -2039,6 +2044,7 @@ extension GameEngine {
                 r.total = (i * 3 + n * 4) % 11
                 results[n] = r
             }
+            let room = Self.demoPicture(CGSize(width: 1280, height: 720), poses.keys.sorted().compactMap { poses[$0] })
             let snap = Snapshot(image: room, items: [], poses: poses, results: results,
                                 title: "\(games[i % games.count].title) · Round \(i % 6 + 1)")
             let date = Date().addingTimeInterval(-Double(i) * 60 - Double(i / 5) * 86_400)
@@ -2059,7 +2065,6 @@ extension GameEngine {
             demoCrowdFrame(time: time)
             return
         }
-        let image = Self.demoRoom(size)
         let xs: [CGFloat] = portrait ? [0.22, 0.5, 0.78] : [0.25, 0.5, 0.75]
         // Where the main player's hand points on the screen. Who's playing: Let's play!. Staging: the middle game.
         // Results: the first choice.
@@ -2091,7 +2096,7 @@ extension GameEngine {
                 poses.append(Self.demoPose(x: x, portrait: portrait, point: i == 1 && onTile ? target : nil))
             }
         }
-        ingest(image, poses, 0.6)
+        ingest(Self.demoPicture(size, poses), poses, 0.6)
     }
 
     // MARK: The crowd demo
@@ -2122,6 +2127,40 @@ extension GameEngine {
     /// Frames each demo player was seen, and on the right, wrong or no body.
     private static var demoScore = (seen: 0, right: 0, wrong: 0)
 
+    /// One painted person. The canvas is in picture heights, top-left origin.
+    private static func paint(_ pose: Pose, _ look: DemoPerson, aspect: CGFloat, in ctx: CGContext) {
+        let skin = UIColor(red: 0.85, green: 0.65, blue: 0.52, alpha: 1)
+        let hipY = pose.hipMid?.y ?? 0, neckY = pose[.neck]?.y ?? 0
+        let limbs = OutlineMath.limbs(pose, aspect: aspect)
+        func paint(_ color: UIColor, _ pick: (OutlineMath.Limb) -> Bool) {
+            ctx.setStrokeColor(color.cgColor)
+            for l in limbs where pick(l) {
+                ctx.setLineWidth(l.r * 2)
+                ctx.move(to: l.a)
+                ctx.addLine(to: CGPoint(x: l.b.x, y: l.b.y + 0.0001))
+                ctx.strokePath()
+            }
+        }
+        let r = pose.height
+        paint(look.legs) { max($0.a.y, $0.b.y) > hipY + 0.02 && $0.r > 0.03 * r }
+        paint(skin) { $0.r < 0.03 * r || ($0.a.y < neckY && $0.r > 0.055 * r) || ($0.r < 0.035 * r && $0.r > 0.0335 * r) }
+        paint(look.top) { $0.r >= 0.04 * r && $0.a.y >= neckY - 0.001 && max($0.a.y, $0.b.y) <= hipY + 0.001 }
+    }
+
+    /// The room with painted people standing where the poses are, so the pictures show what a camera would see.
+    private static func demoPicture(_ size: CGSize, _ poses: [Pose]) -> CGImage {
+        let room = demoRoom(size)
+        let w = Int(size.width), h = Int(size.height)
+        guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                  space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return room }
+        ctx.draw(room, in: CGRect(x: 0, y: 0, width: w, height: h))
+        ctx.translateBy(x: 0, y: CGFloat(h))
+        ctx.scaleBy(x: CGFloat(h), y: -CGFloat(h))
+        ctx.setLineCap(.round)
+        for (i, p) in poses.enumerated() { paint(p, demoCast[i % demoCast.count], aspect: size.width / size.height, in: ctx) }
+        return ctx.makeImage() ?? room
+    }
+
     /// Draws painted people in a room, and hides whoever the walker covers, like the body tracker would.
     private func demoCrowdFrame(time: Double) {
         let size = CGSize(width: 1280, height: 720), aspect = size.width / size.height
@@ -2147,25 +2186,9 @@ extension GameEngine {
         ctx.translateBy(x: 0, y: CGFloat(h))
         ctx.scaleBy(x: CGFloat(h), y: -CGFloat(h))
         ctx.setLineCap(.round)
-        let skin = UIColor(red: 0.85, green: 0.65, blue: 0.52, alpha: 1)
         // The ones at the back first.
         for d in drawn.sorted(by: { Self.demoCast[$0.who].foot < Self.demoCast[$1.who].foot }) {
-            let look = Self.demoCast[d.who]
-            let hipY = d.pose.hipMid?.y ?? 0, neckY = d.pose[.neck]?.y ?? 0
-            let limbs = OutlineMath.limbs(d.pose, aspect: aspect)
-            func paint(_ color: UIColor, _ pick: (OutlineMath.Limb) -> Bool) {
-                ctx.setStrokeColor(color.cgColor)
-                for l in limbs where pick(l) {
-                    ctx.setLineWidth(l.r * 2)
-                    ctx.move(to: l.a)
-                    ctx.addLine(to: CGPoint(x: l.b.x, y: l.b.y + 0.0001))
-                    ctx.strokePath()
-                }
-            }
-            let r = d.pose.height
-            paint(look.legs) { max($0.a.y, $0.b.y) > hipY + 0.02 && $0.r > 0.03 * r }
-            paint(skin) { $0.r < 0.03 * r || ($0.a.y < neckY && $0.r > 0.055 * r) || ($0.r < 0.035 * r && $0.r > 0.0335 * r) }
-            paint(look.top) { $0.r >= 0.04 * r && $0.a.y >= neckY - 0.001 && max($0.a.y, $0.b.y) <= hipY + 0.001 }
+            Self.paint(d.pose, Self.demoCast[d.who], aspect: aspect, in: ctx)
         }
         guard let image = ctx.makeImage() else { return }
         let px = data.assumingMemoryBound(to: UInt8.self)
@@ -2232,12 +2255,21 @@ extension GameEngine {
         fmt.scale = 1
         let img = UIGraphicsImageRenderer(size: size, format: fmt).image { ctx in
             let cg = ctx.cgContext
-            let colors = [UIColor(red: 0.55, green: 0.47, blue: 0.4, alpha: 1).cgColor,
-                          UIColor(red: 0.32, green: 0.27, blue: 0.24, alpha: 1).cgColor] as CFArray
-            let g = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: [0, 1])!
-            cg.drawLinearGradient(g, start: .zero, end: CGPoint(x: 0, y: size.height), options: [])
-            UIColor(red: 0.25, green: 0.2, blue: 0.17, alpha: 1).setFill()
-            cg.fill(CGRect(x: 0, y: size.height * 0.78, width: size.width, height: size.height * 0.22))
+            func box(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat, _ r: CGFloat, _ g: CGFloat, _ b: CGFloat, round: CGFloat = 0) {
+                UIColor(red: r, green: g, blue: b, alpha: 1).setFill()
+                cg.addPath(CGPath(roundedRect: CGRect(x: x * size.width, y: y * size.height, width: w * size.width, height: h * size.height),
+                                  cornerWidth: round * size.height, cornerHeight: round * size.height, transform: nil))
+                cg.fillPath()
+            }
+            // A plain living room: wall, floor, window, two pictures and a sofa.
+            box(0, 0, 1, 1, 0.85, 0.87, 0.8)
+            box(0, 0.76, 1, 0.24, 0.72, 0.56, 0.42)
+            box(0, 0.745, 1, 0.02, 0.95, 0.95, 0.92)
+            box(0.04, 0.12, 0.13, 0.36, 0.97, 0.97, 0.95, round: 0.01)
+            box(0.05, 0.14, 0.11, 0.32, 0.62, 0.8, 0.92)
+            box(0.84, 0.16, 0.09, 0.2, 0.96, 0.75, 0.45, round: 0.01)
+            box(0.3, 0.5, 0.4, 0.24, 0.3, 0.5, 0.58, round: 0.04)
+            box(0.27, 0.6, 0.46, 0.19, 0.36, 0.57, 0.65, round: 0.04)
         }
         let c = img.cgImage!
         roomCache[size.width] = c

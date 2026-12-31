@@ -18,6 +18,7 @@ struct GameScreenView: View {
                 GeometryReader { geo in
                     GameCanvas(engine: engine, size: geo.size, boost: boost, onPlayers: onPlayers, onGallery: onGallery)
                         .environment(\.topCutout, isTV ? 0 : safe.safeAreaInsets.top)
+                        .environment(\.sideCutout, isTV ? 0 : max(safe.safeAreaInsets.leading, safe.safeAreaInsets.trailing))
                         .onAppear { reportAspect(geo.size) }
                         .onChange(of: geo.size) { _, s in reportAspect(s) }
                         .onChange(of: engine.tvConnected) { _, _ in reportAspect(geo.size) }
@@ -43,6 +44,7 @@ struct GameCanvas: View {
     var boost: CGFloat = 1
     var onPlayers: (() -> Void)?
     var onGallery: (() -> Void)?
+    @Environment(\.sideCutout) private var side
 
     private var portrait: Bool { size.height > size.width }
     /// UI scale so text and panels fit whatever the screen shape is (designed at 1280×720, or 760×1280 upright).
@@ -72,10 +74,22 @@ struct GameCanvas: View {
             // The menus and the winner screen have scenes of their own (see phaseOverlay).
             if showsRoom { ZStack {
                 background
-                shapesLayer
-                overlayCanvas
-                lightning
-                PlayerTagsLayer(engine: engine, size: world, scale: scale)
+                if engine.mode.kind == .tugOfWar && !frozen {
+                    // The calls matter most here, so they go over everything.
+                    overlayCanvas
+                    tags
+                    shapesLayer
+                } else if frozen || engine.mode.kind == .holeInWall {
+                    // The lines have to show on the wall, and the points touched on top of what touched them.
+                    shapesLayer
+                    overlayCanvas
+                    lightning
+                    tags
+                } else {
+                    overlayCanvas
+                    shapesLayer
+                    tags
+                }
                 if engine.phase == .reveal, let snap = engine.snapshot { revealLabels(snap) }
             }
             .frame(width: world.width, height: world.height)
@@ -107,6 +121,8 @@ struct GameCanvas: View {
         .onAppear { if engine.portraitLayout != portrait { engine.portraitLayout = portrait } }
         .onChange(of: portrait) { _, p in engine.portraitLayout = p }
     }
+
+    private var tags: some View { PlayerTagsLayer(engine: engine, size: world, scale: scale) }
 
     /// The SNAP! moment on the whole screen: the camera shutter, or Boss Battle's lightning flash.
     @ViewBuilder private var snapFlash: some View {
@@ -278,6 +294,7 @@ struct GameCanvas: View {
                         .padding(.bottom, 44 * scale)
                 }
             }
+            .frame(width: size.width, height: size.height, alignment: .top)
             .animation(Theme.bounce, value: engine.banner)
         }
     }
@@ -301,7 +318,7 @@ struct GameCanvas: View {
                 Spacer(minLength: 0)
                 TugTeamPill(team: teams.right, name: "Red", color: TugTeams.red, trailing: true, scale: scale)
             }
-            .padding(.horizontal, 30 * scale).padding(.top, top)
+            .padding(.horizontal, max(30 * scale, side + 6)).padding(.top, top)
         } else if portrait {
             VStack(spacing: 14 * scale) { modeCard; scoreChips }
                 .frame(maxWidth: .infinity)
@@ -312,7 +329,7 @@ struct GameCanvas: View {
                 Spacer(minLength: 0)
                 scoreChips
             }
-            .padding(.horizontal, 30 * scale).padding(.top, top)
+            .padding(.horizontal, max(30 * scale, side + 6)).padding(.top, top)
         }
     }
 
@@ -484,6 +501,7 @@ struct PlayerTagsLayer: View {
     let scale: CGFloat
     /// The part of the camera world on the screen.
     @Environment(\.visibleWorld) private var onScreen
+    @Environment(\.portraitLayout) private var portrait
 
     private var visible: Bool { [Phase.identify, .telegraph, .live].contains(engine.phase) }
 
@@ -530,7 +548,9 @@ struct PlayerTagsLayer: View {
         // Above the head by about a head's height, kept on the screen: a screen wider than the camera (the
         // phone, the Duo) crops the top of the camera world, and tags up there were cut off.
         let lift = max(70 * scale, (pose?.height ?? 0.5) * size.height * 0.16)
-        let top = onScreen.minY * size.height + 60 * scale
+        // Below the game's name and the scores while playing.
+        let bar: CGFloat = engine.phase == .identify ? 60 : (portrait ? 250 : 128)
+        let top = onScreen.minY * size.height + bar * scale
         let left = onScreen.minX * size.width + 50 * scale
         let right = max(left, onScreen.maxX * size.width - 50 * scale)
         return CGPoint(x: min(max(head.x * size.width, left), right), y: max(top, head.y * size.height - lift))

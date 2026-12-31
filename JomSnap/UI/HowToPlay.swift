@@ -125,6 +125,7 @@ struct ModeIntroCard: View {
     let size: CGSize
     @Environment(\.portraitLayout) private var portrait
     @Environment(\.topCutout) private var cutout
+    @Environment(\.sideCutout) private var side
 
     private var kind: ModeKind { engine.mode.kind }
     private var stageIndex: Int { engine.stage.kind == kind ? engine.stage.index : 0 }
@@ -154,7 +155,7 @@ struct ModeIntroCard: View {
                         HowToPicture(panel: p, side: 400 * unit, time: engine.clock + Double(k))
                             .position(x: x, y: size.height / 2 + 5 * unit)
                         HowToCaption(panel: p, scale: scale, wide: 315 * scale)
-                            .position(x: x, y: size.height / 2 + 325 * unit)
+                            .position(x: x, y: min(size.height / 2 + 325 * unit, size.height - 74 * scale))
                     }
                     .scaleEffect(shown(k) ? 1 : 0.8)
                     .opacity(shown(k) ? 1 : 0)
@@ -165,10 +166,17 @@ struct ModeIntroCard: View {
                 PillBanner(text: kind.title, size: 54 * scale)
                 if let line { HintPill(text: line, scale: scale) }
                 Spacer(minLength: 0)
-                countdown
+                if portrait { countdown }
             }
             .padding(.top, portrait ? max(80 * scale, cutout + 10) : 24 * scale)
-            .padding(.bottom, (portrait ? 40 : 20) * scale)
+            .padding(.bottom, 40 * scale)
+            // Lying down, the words need the bottom of the screen.
+            if !portrait {
+                countdown
+                    .padding(.leading, max(30 * scale, side + 8))
+                    .padding(.top, 24 * scale)
+                    .frame(width: size.width, height: size.height, alignment: .topLeading)
+            }
         }
         .frame(width: size.width, height: size.height)
     }
