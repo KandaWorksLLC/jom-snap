@@ -2,7 +2,12 @@
 
 Update this file at the end of every session: what changed, what's unverified, and what's next.
 
-## Current state (2026-12-12: 1.13.0 (17) released from branch `claude/v1.7-portrait-new-games`)
+## 1.14.0 (18), 2026-12-31: PRs 4 and 5 merged to `main`
+- Kelvin: "Merge the PRs and build the main". `main` now has the crowd tracking, body outline, Tug of War (PR 4) and the snap gallery (PR 5). The version went up so the build doesn't replace the 1.13.0 release.
+- The night market redesign (`claude/project-thread-i1lxxp`) isn't in 1.14.0; it still says 1.13.0 (17), so bump it past 1.14.0 before releasing it.
+- Checked before the build: the Linux type check only. The build run on `main` and the releases page show whether 1.14.0 came out. Nothing in it has been played on a phone yet.
+
+## Before 1.14.0 (2026-12-12: 1.13.0 (17) released from branch `claude/v1.7-portrait-new-games`)
 - Releases: v1.13.0 (built with Xcode 27.2 from 8074363, binary UUID C6B70025-9244-308B-9569-09C48CA5AEEA; its dSYM is also in the Claude project files, v1.13/JomSnap-v1.13.0-dSYM.zip) and v1.12.0 (from 0635e19, binary UUID 43636268-E12A-3661-B8B8-CEA28FCB4FE2, dSYM in v1.12/). The build's release job prunes anything older; this cloud session can't delete releases itself. Give Kelvin the direct IPA link (`releases/download/v<ver>/JomSnap-v<ver>.ipa`): LiveContainer can't install from the release page.
 - 1.13.0 is Kelvin's 1.12 playtest batch (below). He said "Build when it's ready" (2026-12-11 18:51 UTC); built and released 2026-12-11 23:46 UTC, IPA link sent. Next: his 1.13 playtest.
 - Not merged to `main` yet: Kelvin merges once he's happy after playing.
