@@ -168,3 +168,6 @@ final class UISceneSession { struct Role: Equatable { static let windowApplicati
 final class UIWindowScene: UIScene { var screen = UIScreen() }
 extension ShareLink { init(items: [URL], @ViewBuilder label: () -> L) { fatalError() } }
 extension Array { mutating func move(fromOffsets: IndexSet, toOffset: Int) {} }
+struct Section<H: View, C: View>: PV { init(@ViewBuilder content: () -> C, @ViewBuilder header: () -> H) {} }
+struct AccessibilityTraits: OptionSet { let rawValue: Int; static let isButton = Self(rawValue: 1), isSelected = Self(rawValue: 2) }
+extension View { func accessibilityAddTraits(_ t: AccessibilityTraits) -> some View { self }; func task<T: Equatable>(id: T, _ f: @escaping () async -> Void) -> some View { self } }

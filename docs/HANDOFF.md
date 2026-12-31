@@ -7,6 +7,14 @@ Update this file at the end of every session: what changed, what's unverified, a
 - 1.13.0 is Kelvin's 1.12 playtest batch (below). He said "Build when it's ready" (2026-12-11 18:51 UTC); built and released 2026-12-11 23:46 UTC, IPA link sent. Next: his 1.13 playtest.
 - Not merged to `main` yet: Kelvin merges once he's happy after playing.
 
+## Snap gallery (2026-12-30, unreleased, branch `claude/project-thread-stslpx` on top of `claude/project-thread-vz9fzj`)
+Kelvin: "make sure all snap images are kept in the game between sessions. I think it only keeps 6 now. Give me a bulk selection to save to my camera roll and bulk delete."
+- Before: snaps were only in memory and cleared at every match start, so the gallery held the last match (6 rounds by default) and nothing after a restart.
+- Now `SnapStore` keeps every snap as a finished picture on the phone, with no limit. The gallery groups them by day; Select ticks single snaps, a day or all, then Save to Photos (with the date taken) or Delete (second tap confirms).
+- Demo scenes `gallery` and `galleryselect` (14 sample snaps), shots 45 to 47.
+- Checked: Linux type check, and SnapStore's file handling run on Linux with stand-ins for Photos (relaunch, damaged notes, bulk save with one bad picture, bulk delete).
+- Unverified: not compiled by Xcode or seen on a screen. On a device, check that drawing the picture 0.6 s into the points reveal causes no stutter, scrolling with hundreds of snaps, and saving a large selection to Photos.
+
 ## On branch `claude/project-thread-vz9fzj` (unreleased, 2026-12-30): tracking in a crowd, clothing colors, body outline
 Kelvin after playing 1.13: faces and bodies are lost and points not counted, worst with many people watching ("this makes or breaks the game"). He then said clothing tracking is a good idea and asked for a body outline as well as the skeleton. He also asked for a game audit and a design review (both are docs linked in the project's memory); **no game's rules or points have changed yet**, that waits for his choices.
 - **Causes found in 1.13**: the camera kept only the 6 tallest bodies (small kids dropped out behind adults), and only players were followed, so when someone walked past, the nearest stranger inherited the player's track and points.

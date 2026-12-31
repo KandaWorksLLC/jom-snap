@@ -1,6 +1,5 @@
 import SwiftUI
 import AVFoundation
-import Photos
 import Vision
 
 /// `title`: the start screen (camera off). `identify` is "Who's playing?": the live camera, and each person
@@ -47,7 +46,6 @@ final class GameEngine: ObservableObject {
     private(set) var bannerAt: Double = 0
     @Published private(set) var hint = ""
     @Published private(set) var snapshot: Snapshot?
-    @Published private(set) var snapshots: [Snapshot] = []
     @Published private(set) var isPaused = false
     /// When the last snapshot was taken (CACurrentMediaTime), for the SNAP! shutter and word.
     @Published private(set) var snapAt: Double = -100
@@ -1470,7 +1468,6 @@ final class GameEngine: ObservableObject {
         manualProfiles = []
         greeted = []
         refindLooks = [:]
-        snapshots = []
         snapshot = nil
         items = []
         isPaused = false
@@ -1524,7 +1521,6 @@ final class GameEngine: ObservableObject {
             players[i].lastDelta = 0
             players[i].cleanStreak = 0
         }
-        snapshots = []
         snapshot = nil
         round = 0
         totalRounds = settings.roundsPerMatch
@@ -1655,8 +1651,7 @@ final class GameEngine: ObservableObject {
         items = mode.items(phase: .frozen, progress: 1)
         let snap = Snapshot(image: image, items: items, poses: poses, results: results, title: "\(modeTitle) · Round \(round + 1)", outlines: lines, cutout: cutout)
         snapshot = snap
-        snapshots.append(snap)
-        if snapshots.count > 30 { snapshots.removeFirst() }
+        keep(snap)
         enter(.reveal)
         banner = ""
         if anyHit {
@@ -1830,26 +1825,25 @@ final class GameEngine: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { if self.toast == text { self.toast = nil } }
     }
 
-    // MARK: - Saving snapshots
+    // MARK: - Keeping snapshots
 
-    func deleteSnapshots(_ ids: Set<UUID>) {
-        snapshots.removeAll { ids.contains($0.id) }
-        if let s = snapshot, ids.contains(s.id) { snapshot = nil }
-    }
-
-    @MainActor
-    func save(_ snap: Snapshot, completion: @escaping (Bool) -> Void) {
-        guard let image = renderImage(snap) else { completion(false); return }
-        PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
-            guard status == .authorized || status == .limited else {
-                DispatchQueue.main.async { completion(false) }
+    /// Draws the finished snapshot once and keeps it on the phone (SnapStore) until the player deletes it.
+    private func keep(_ snap: Snapshot) {
+        // iOS gives the app time to finish writing if it's closed right after a round.
+        let time = UIApplication.shared.beginBackgroundTask(withName: "Keep snap", expirationHandler: nil)
+        Task { @MainActor in
+            // Not at once: drawing it takes the main thread a moment, and the points are just popping up.
+            try? await Task.sleep(nanoseconds: 600_000_000)
+            let finish: (Bool) -> Void = { ok in
+                if !ok { self.showToast("Couldn't keep that snap. Is the iPhone full?") }
+                UIApplication.shared.endBackgroundTask(time)
+            }
+            guard let picture = self.renderImage(snap) else {
+                Diagnostics.log("Snap not kept: it couldn't be drawn")
+                finish(false)
                 return
             }
-            PHPhotoLibrary.shared().performChanges({
-                PHAssetChangeRequest.creationRequestForAsset(from: image)
-            }, completionHandler: { ok, _ in
-                DispatchQueue.main.async { completion(ok) }
-            })
+            SnapStore.shared.add(picture, id: snap.id, title: snap.title, date: snap.date, done: finish)
         }
     }
 
@@ -1861,6 +1855,7 @@ final class GameEngine: ObservableObject {
         let card = SnapshotCard(snapshot: snap, players: players, settings: settings)
             .frame(width: upright ? 720 : 1280, height: upright ? 1280 : 720)
         let renderer = ImageRenderer(content: card)
+        renderer.isOpaque = true
         renderer.scale = max(1, CGFloat(max(snap.image.width, snap.image.height)) / 1280)
         return renderer.uiImage
     }
@@ -1870,7 +1865,7 @@ final class GameEngine: ObservableObject {
 // MARK: - Screenshot demo (Debug builds only)
 
 /// Lets the simulator screenshot job show real screens without a camera. Started with the launch argument
-/// `-JomSnapDemo <title|identify|controls|staging|stages|missing|results|players|settings|crashlog|crashtest|dodge|game|intro>`,
+/// `-JomSnapDemo <title|identify|controls|staging|stages|missing|results|players|settings|gallery|galleryselect|crashlog|crashtest|dodge|game|intro>`,
 /// `-JomSnapDemoPortrait YES|NO` and optionally `-JomSnapDemoAspect <width / height>`, `-JomSnapDemoRound <0-based round>`
 /// (dodge, game), `-JomSnapDemoMode <ModeKind raw value>` and `-JomSnapDemoStage <0-based stage>` (game, intro, stages),
 /// `-JomSnapDemoFreeze <0...1>` (game: hold the round that far into its live part), `-JomSnapDemoHold snap|scoreboard`
@@ -1905,6 +1900,7 @@ enum ScreenshotDemo {
         case "players": return .players
         case "settings", "crashlog": return .settings
         case "controls": return .home
+        case "gallery", "galleryselect": return .gallery
         default: return nil
         }
     }
@@ -1937,6 +1933,7 @@ extension GameEngine {
         settings = s
         DispatchQueue.main.async { OrientationLock.refresh() }
         seedDemoProfiles()
+        if scene.hasPrefix("gallery") { seedDemoSnaps() }
         guard ["identify", "controls", "staging", "stages", "missing", "results", "dodge", "game", "intro"].contains(scene) else { return }
         startIdentify()
         let started = CACurrentMediaTime()
@@ -2001,6 +1998,29 @@ extension GameEngine {
         guard store.profiles.isEmpty else { return }
         for (name, art) in [("Mei", "CrewFox"), ("Arjun", "CrewGreen"), ("Sofia", "CrewPurple"), ("Ben", "CrewPanda"), ("Aiko", "CrewChick"), ("Leo", "CrewPink")] {
             if let img = UIImage(named: art)?.cgImage { _ = store.add(name: name, photo: img, signatures: []) }
+        }
+    }
+
+    /// Sample snaps over three days, for the gallery pictures.
+    private func seedDemoSnaps() {
+        let games = ModeKind.allCases
+        for i in 0..<14 {
+            let room = Self.demoRoom(CGSize(width: 1280, height: 720))
+            var poses: [Int: Pose] = [:], results: [Int: RoundResult] = [:]
+            for (n, x) in [0.25, 0.5, 0.75].enumerated() {
+                poses[n] = Self.demoFullPose(x: CGFloat(x), dance: (i + n) % 3, time: Double(i) * 0.7)
+                var r = RoundResult()
+                r.total = (i * 3 + n * 4) % 11
+                results[n] = r
+            }
+            let snap = Snapshot(image: room, items: [], poses: poses, results: results,
+                                title: "\(games[i % games.count].title) · Round \(i % 6 + 1)")
+            let date = Date().addingTimeInterval(-Double(i) * 60 - Double(i / 5) * 86_400)
+            Task { @MainActor in
+                if let picture = self.renderImage(snap) {
+                    SnapStore.shared.add(picture, id: snap.id, title: snap.title, date: date) { _ in }
+                }
+            }
         }
     }
 
