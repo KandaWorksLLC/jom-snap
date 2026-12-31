@@ -1,11 +1,46 @@
 import SwiftUI
 
+/// The players lifted out of their room (`PlayerCutout`), placed where they stand in a picture of `size`.
+struct CutoutImage: View {
+    let cutout: PlayerCutout
+    let size: CGSize
+
+    var body: some View {
+        let w = cutout.area.width * size.width, h = cutout.area.height * size.height
+        Image(decorative: cutout.image, scale: 1)
+            .resizable()
+            .frame(width: w, height: h)
+            .mask(Image(decorative: cutout.mask, scale: 1).resizable().interpolation(.high).frame(width: w, height: h))
+            .position(x: cutout.area.midX * size.width, y: cutout.area.midY * size.height)
+            .frame(width: size.width, height: size.height)
+    }
+}
+
 /// Draws shapes, skeletons and hit glows into a SwiftUI Canvas. Coordinates are normalized 0...1.
 enum SceneDrawer {
     static func pt(_ p: CGPoint, _ size: CGSize) -> CGPoint { CGPoint(x: p.x * size.width, y: p.y * size.height) }
 
     static func rect(_ r: CGRect, _ size: CGSize) -> CGRect {
         CGRect(x: r.minX * size.width, y: r.minY * size.height, width: r.width * size.width, height: r.height * size.height)
+    }
+
+    /// The glowing line around a player's body: a soft wide band in their color, a dark edge so it stands out
+    /// from any wall or shirt, and the bright line itself.
+    static func drawOutline(_ loops: [[CGPoint]], color: Color, lineWidth: CGFloat, in ctx: inout GraphicsContext, size: CGSize) {
+        var path = Path()
+        for loop in loops where loop.count > 3 {
+            // Every other point, with curves through the middles, for a smooth line.
+            let pts = stride(from: 0, to: loop.count, by: 2).map { pt(loop[$0], size) }
+            func mid(_ a: CGPoint, _ b: CGPoint) -> CGPoint { CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2) }
+            path.move(to: mid(pts[pts.count - 1], pts[0]))
+            for i in pts.indices { path.addQuadCurve(to: mid(pts[i], pts[(i + 1) % pts.count]), control: pts[i]) }
+            path.closeSubpath()
+        }
+        func line(_ w: CGFloat) -> StrokeStyle { StrokeStyle(lineWidth: w, lineCap: .round, lineJoin: .round) }
+        ctx.stroke(path, with: .color(color.opacity(0.28)), style: line(lineWidth * 3.4))
+        ctx.stroke(path, with: .color(.black.opacity(0.35)), style: line(lineWidth * 1.7))
+        ctx.stroke(path, with: .color(color), style: line(lineWidth))
+        ctx.stroke(path, with: .color(.white.opacity(0.75)), style: line(lineWidth * 0.3))
     }
 
     static func drawSkeleton(_ pose: Pose, color: Color, lineWidth: CGFloat, in ctx: inout GraphicsContext, size: CGSize) {

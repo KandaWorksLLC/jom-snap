@@ -74,6 +74,14 @@ final class GameEngine: ObservableObject {
     private(set) var mode: GameMode = BoxDodgeMode()
     private let camera = CameraManager()
     private let tracker = Tracker()
+    private let outlineMaker = OutlineMaker()
+    /// The newest line around each player's body, for the game view.
+    private(set) var outlines: [Int: BodyOutline] = [:]
+    private var lastOutline: Double = 0
+    /// The players without their room, while the game world is on. Nil: show the real room (the setting is off, the
+    /// phone is too hot, or nobody is in view).
+    private(set) var cutout: PlayerCutout?
+    private var cutoutAt: Double = 0
     private let judgeQueue = DispatchQueue(label: "jomsnap.judge", qos: .userInitiated)
     private let faceQueue = DispatchQueue(label: "jomsnap.faces", qos: .utility)
     private var timer: Timer?
@@ -199,10 +207,50 @@ final class GameEngine: ObservableObject {
         liveFrame = image
         if let light { lightLevel = light }
         let now = CACurrentMediaTime()
-        // Only "Who's playing?" takes new people (up to 8 at once, so onlookers can't use up the 4 places
+        // Only "Who's playing?" takes new people (up to 12 at once, so onlookers can't use up the 4 places
         // before the players are found). After that the players are locked.
         let identifying = phase == .identify
-        tracker.update(poses: poses, now: now, allowNew: identifying, maxTracks: identifying ? 8 : 4)
+        tracker.update(poses: poses, now: now, allowNew: identifying, maxTracks: identifying ? 12 : 4,
+                       aspect: CGFloat(image.width) / CGFloat(max(1, image.height)))
+        for id in tracker.takeFoundByClothes() { Diagnostics.log("Player \(id + 1) found again by clothes") }
+        updateOutlines(image, now)
+    }
+
+    /// Asks for new outlines about 12 times a second (5 when the phone is warm). In between, the line moves
+    /// along with the body.
+    private func updateOutlines(_ image: CGImage, _ now: Double) {
+        guard [Phase.identify, .setup, .telegraph, .live, .results].contains(phase) else {
+            outlines = [:]
+            cutout = nil
+            return
+        }
+        let world = settings.gameWorld && heat < 2
+        // Kept through a missed moment, so the world doesn't flash back to the room.
+        if !world || now - cutoutAt > 0.6 { cutout = nil }
+        // The game world needs the players as often as the phone can cut them out; a line can wait longer.
+        let every = world ? (heat > 0 ? 0.06 : 0) : (heat > 0 ? 0.2 : 0.08)
+        guard !outlineMaker.busy, now - lastOutline > every else { return }
+        // On "Who's playing?" only the saved players light up.
+        let ids = Set(players.filter { phase != .identify || $0.profileID != nil }.map(\.id))
+        var mine: [Int: Pose] = [:]
+        var rest = tracker.unassigned
+        for (id, t) in tracker.tracks where t.lastFrame == tracker.frame {
+            if ids.contains(id) { mine[id] = t.pose } else { rest.append(t.pose) }
+        }
+        guard !mine.isEmpty else {
+            outlines = [:]
+            return
+        }
+        lastOutline = now
+        let lock = lockCount
+        outlineMaker.make(image: image, players: mine, others: rest, useCamera: heat < 2, cutout: world) { [weak self] made, cut in
+            guard let self, lock == self.lockCount else { return }
+            self.outlines = made
+            if let cut, self.settings.gameWorld {
+                self.cutout = cut
+                self.cutoutAt = CACurrentMediaTime()
+            }
+        }
     }
 
     private func syncPlayers(now: Double) {
@@ -280,9 +328,8 @@ final class GameEngine: ObservableObject {
             }
         }
         let midRound = phase == .telegraph || phase == .live
-        if [Phase.setup, .modeIntro, .telegraph, .live, .scoreboard, .results].contains(phase), now - lastIdentityScan > 1.2 * heatFactor,
-           !(midRound && Self.scoresAsItGoes.contains(mode.kind)) {
-            identityScan(now)
+        if [Phase.setup, .modeIntro, .telegraph, .live, .scoreboard, .results].contains(phase), now - lastIdentityScan > 1.2 * heatFactor {
+            identityScan(now, canSwap: !(midRound && Self.scoresAsItGoes.contains(mode.kind)))
         }
 
         switch phase {
@@ -360,7 +407,7 @@ final class GameEngine: ObservableObject {
     /// Each game's background track. Rhythm Dodge has none during play: its beat is the music.
     private static func gameTrack(_ kind: ModeKind) -> Music.Track? {
         switch kind {
-        case .boxDodge, .holeInWall, .hotPotato, .mirrorMe, .rocketPump: return .factory
+        case .boxDodge, .holeInWall, .hotPotato, .mirrorMe, .tugOfWar: return .factory
         case .paintSplat, .teamShape, .funnyFaces, .statueTag, .popUpPals: return .house
         case .laserGrid, .rubberBand, .superSave: return .awake
         case .bossBattle: return .boss
@@ -553,8 +600,14 @@ final class GameEngine: ObservableObject {
         holds = [:]
         faceTooClose = false
         refindLooks = [:]
+        strangeLooks = [:]
+        placedAt = [:]
         lockCount += 1
         players = list
+        // The first sharp outline loads its model, which is slow: get that over with before the first snapshot.
+        if let image = liveFrame, let first = list.compactMap(\.pose).first {
+            faceQueue.async { _ = OutlineMaker.work(image: image, players: [0: first], others: [], useCamera: true, sharp: true, cutout: false) }
+        }
         Diagnostics.log("Players locked: \(list.count)")
         SoundFX.shared.chime()
         if settings.announcer { SoundFX.shared.say("Let's play!") }
@@ -782,7 +835,7 @@ final class GameEngine: ObservableObject {
     /// mid-round swap would mix those up (Statue Tag would call both players "Wobbly!"), so these games only
     /// fix swaps between rounds. Stopgap until the modes can swap their own per-player state.
     private static let scoresAsItGoes: Set<ModeKind> = [.paintSplat, .rhythmDodge, .bossBattle, .rubberBand, .statueTag,
-                                                         .hotPotato, .mirrorMe, .superSave, .popUpPals, .rocketPump]
+                                                         .hotPotato, .mirrorMe, .superSave, .popUpPals, .tugOfWar]
     private var identityBusy = false
 
     /// Each playing person's face references: their profile's signatures plus faces seen this session.
@@ -796,22 +849,50 @@ final class GameEngine: ObservableObject {
         return refs
     }
 
-    /// Between rounds: if two tracks have swapped people, swap them back.
-    private func identityScan(_ now: Double) {
+    /// Looks in a row at a followed player's face that was surely somebody else's.
+    private var strangeLooks: [Int: Int] = [:]
+
+    /// Quietly checks that everyone still has their own body: two tracks that swapped people are swapped back,
+    /// and a track that ended up on someone who isn't playing lets go, so the real player is looked for again.
+    private func identityScan(_ now: Double, canSwap: Bool) {
         lastIdentityScan = now
         guard !identityBusy, let image = liveFrame, FaceRecognizer.shared.isAvailable else { return }
         let refs = identityRefs()
-        guard refs.count >= 2 else { return }
         var poses: [Int: Pose] = [:]
-        for p in activePlayers { if let pose = p.pose { poses[p.id] = pose } }
-        guard poses.count >= 2 else { return }
+        for p in activePlayers where refs[p.id] != nil { if let pose = p.pose { poses[p.id] = pose } }
+        guard !poses.isEmpty else { return }
         identityBusy = true
+        let lock = lockCount
         faceQueue.async {
             let faces = VisionJobs.faceSignatures(image: image, poses: poses)
             let swaps = IdentityCheck.swaps(faces: faces, refs: refs)
+            let (own, strange) = IdentityCheck.verdicts(faces: faces, refs: refs)
             DispatchQueue.main.async {
                 self.identityBusy = false
-                for (a, b) in swaps { self.tracker.swap(a, b) }
+                guard lock == self.lockCount else { return }
+                // Someone the host just placed by hand stays put.
+                let byHand = Set(self.placedAt.filter { CACurrentMediaTime() - $0.value < 60 }.keys)
+                let swaps = swaps.filter { !byHand.contains($0.0) && !byHand.contains($0.1) }
+                let strange = Set(strange).subtracting(byHand)
+                let swapped = Set(swaps.flatMap { [$0.0, $0.1] })
+                if canSwap { for (a, b) in swaps { self.tracker.swap(a, b) } }
+                for id in own where !swapped.contains(id) { self.tracker.confirm(id) }
+                let after = CACurrentMediaTime()
+                for id in faces.keys {
+                    // A face of another player is a swap, which waits for the round to end; not a stranger.
+                    guard strange.contains(id), !swapped.contains(id) else {
+                        self.strangeLooks[id] = 0
+                        continue
+                    }
+                    self.strangeLooks[id, default: 0] += 1
+                    // Clothes that still match earn more patience: the face may just be badly lit or half turned.
+                    let dressed = poses[id].flatMap { self.tracker.likeness(id, $0) }.map { $0 >= RefindCheck.dressed } ?? false
+                    if self.strangeLooks[id, default: 0] >= (dressed ? 4 : 2) {
+                        self.strangeLooks[id] = 0
+                        self.tracker.release(id, now: after)
+                        Diagnostics.log("Player \(id + 1) was on someone else, looking for them again")
+                    }
+                }
             }
         }
     }
@@ -962,11 +1043,13 @@ final class GameEngine: ObservableObject {
     //
     // Kelvin (2026-12-11): "If a player is missing, use face recognition to find him/her." A locked player the
     // body tracker has lost for more than a second is never given a body by guessing (a stranger could be
-    // standing there). Instead, faces on bodies nobody is following are compared with the missing players'
+    // standing there). The tracker first looks for their clothes (`Tracker.refindByClothes`), and here faces on bodies nobody is following are compared with the missing players'
     // faces. One very sure look, or two good looks in a row at the same spot, puts the player back on that
     // body. Quiet, like the swap check: the profile picture just comes back over their head.
 
     private var refindBusy = false
+    /// With more people around than one check can look at, each check moves on to the next few.
+    private var refindTurn = 0
     private var lastRefind: Double = 0
     private var lastRefindPhoto: Double = 0
     /// A good (not yet sure) look per missing player: where that body was, and when.
@@ -990,7 +1073,12 @@ final class GameEngine: ObservableObject {
         }
         guard missing.contains(where: { refs[$0] != nil }) else { return }
         var poses: [Int: Pose] = [:]
-        for (i, b) in bodies.prefix(6).enumerated() { poses[i] = b }
+        refindTurn += 2
+        var clothes: [Int: [Int: Float]] = [:]
+        for (i, b) in tracker.suspects(for: missing, limit: 6, turn: refindTurn).enumerated() {
+            poses[i] = b
+            for id in missing { clothes[i, default: [:]][id] = tracker.likeness(id, b) }
+        }
         lastRefind = now
         refindBusy = true
         let lock = lockCount
@@ -1015,7 +1103,7 @@ final class GameEngine: ObservableObject {
                 let mapped = Self.photoPoses(poses, videoAspect: va, photo: photo)
                 self.faceQueue.async {
                     let faces = VisionJobs.faceSignatures(image: photo, poses: mapped)
-                    let looks = RefindCheck.looks(faces: faces, refs: refs, missing: missing)
+                    let looks = RefindCheck.looks(faces: faces, refs: refs, missing: missing, clothes: clothes)
                     DispatchQueue.main.async {
                         self.photoBusy = false
                         self.refindBusy = false
@@ -1027,7 +1115,7 @@ final class GameEngine: ObservableObject {
         }
         faceQueue.async {
             let faces = VisionJobs.faceSignatures(image: image, poses: poses)
-            let looks = RefindCheck.looks(faces: faces, refs: refs, missing: missing)
+            let looks = RefindCheck.looks(faces: faces, refs: refs, missing: missing, clothes: clothes)
             DispatchQueue.main.async {
                 self.refindBusy = false
                 if lock == self.lockCount { self.useLooks(looks, poses: poses) }
@@ -1056,6 +1144,65 @@ final class GameEngine: ObservableObject {
                 refindLooks[look.player] = (at: center, time: now)
             }
         }
+    }
+
+    // MARK: - Fixing a player by hand
+    //
+    // The last resort when clothes and faces don't bring a player back, or the game has the wrong person: the host
+    // taps the right body in a still picture on the phone (`UI/FixPlayer.swift`). Nothing changes on the TV.
+
+    /// A still from the camera with everyone in it, to point at.
+    struct WhoStill {
+        struct Body: Identifiable {
+            /// The number of the track following this body.
+            let id: Int
+            /// Around the body, in the picture (0...1).
+            let box: CGRect
+            /// The player the game thinks this is, if any.
+            let player: Int?
+        }
+        let image: CGImage
+        let bodies: [Body]
+    }
+
+    /// When the host last placed a player by hand. For a minute after, faces don't overrule it.
+    private var placedAt: [Int: Double] = [:]
+
+    func whoStill() -> WhoStill? {
+        guard playersLocked, let image = liveFrame else { return nil }
+        let ids = Set(players.map(\.id))
+        var bodies: [WhoStill.Body] = []
+        for t in Array(tracker.tracks.values) + Array(tracker.others.values) where t.lastFrame == tracker.frame {
+            guard let box = Self.bodyBox(t.pose) else { continue }
+            bodies.append(.init(id: t.id, box: box, player: ids.contains(t.id) ? t.id : nil))
+        }
+        // The biggest first, so a small child in front of a grown-up is drawn, and tapped, on top.
+        bodies.sort { $0.box.width * $0.box.height > $1.box.width * $1.box.height }
+        return WhoStill(image: image, bodies: bodies)
+    }
+
+    /// Puts a player on the body the host tapped. False: that person has left the picture since it was taken.
+    func place(player id: Int, on body: WhoStill.Body) -> Bool {
+        guard playersLocked, players.contains(where: { $0.id == id }), tracker.place(id, on: body.id) else { return false }
+        let now = CACurrentMediaTime()
+        for i in [id, body.id] where players.contains(where: { $0.id == i }) {
+            placedAt[i] = now
+            strangeLooks[i] = 0
+            refindLooks[i] = nil
+        }
+        Diagnostics.log("Player \(id + 1) placed by hand")
+        SoundFX.shared.good()
+        return true
+    }
+
+    private static func bodyBox(_ pose: Pose) -> CGRect? {
+        let xs = pose.points.values.map(\.x), ys = pose.points.values.map(\.y)
+        guard pose.points.count >= 5, let x0 = xs.min(), let x1 = xs.max(), let y0 = ys.min(), let y1 = ys.max() else { return nil }
+        // The joints stop at the eyes and wrists, so leave room for the hair and hands.
+        let pad = max(0.015, (y1 - y0) * 0.12)
+        let box = CGRect(x: x0 - pad * 0.6, y: y0 - pad, width: x1 - x0 + pad * 1.2, height: y1 - y0 + pad * 1.5)
+        let seen = box.intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
+        return seen.isNull || seen.isEmpty ? nil : seen
     }
 
     // MARK: - Game picker on the staging screen
@@ -1414,7 +1561,14 @@ final class GameEngine: ObservableObject {
         var poses: [Int: Pose] = [:]
         for p in activePlayers { if let pose = p.pose { poses[p.id] = pose } }
         items = mode.items(phase: .frozen, progress: 1)
-        snapshot = Snapshot(image: image, items: items, poses: poses, results: [:], title: "")
+        // The live line stands in until the sharp one, made from the photo itself, is ready.
+        var lines: [Int: BodyOutline] = [:]
+        for (id, o) in outlines {
+            if let c = poses[id]?.center { lines[id] = BodyOutline(loops: o.shifted(to: c), center: c) }
+        }
+        snapshot = Snapshot(image: image, items: items, poses: poses, results: [:], title: "", outlines: lines, cutout: cutout)
+        let bystanders = tracker.unassigned
+        let world = settings.gameWorld
         let needsOutlines = mode.needsOutlines
         let needsFaces = mode.needsFaces
         let mode = self.mode
@@ -1435,19 +1589,30 @@ final class GameEngine: ObservableObject {
                     poses[y] = px
                 }
             }
-            let outlines = needsOutlines ? VisionJobs.personOutlines(pass: pass, poses: poses) : [:]
+            // The body line drawn on the photo is also what the games judge by, so what you see is what counts.
+            let (shapes, cut) = OutlineMaker.work(image: image, players: poses, others: bystanders, useCamera: true, sharp: true, cutout: world)
+            var outlines: [Int: [CGPoint]] = [:]
+            if needsOutlines {
+                for (id, s) in shapes where s.seen > 0 { outlines[id] = s.fill }
+                // The mask missed someone: Vision's one-by-one masks may still have them.
+                if outlines.count < poses.count {
+                    for (id, pts) in VisionJobs.personOutlines(pass: pass, poses: poses) where outlines[id] == nil { outlines[id] = pts }
+                }
+            }
+            let lines = shapes.mapValues(\.outline)
             let faces = needsFaces ? VisionJobs.readFaces(pass: pass, poses: poses) : [:]
             DispatchQueue.main.async {
                 guard self.judging else { return }
                 self.judging = false
                 for (x, y) in swaps { self.tracker.swap(x, y) }
                 if needsFaces { mode.setFaces(faces) }
-                self.finishJudging(outlines: outlines, poses: poses, image: image)
+                self.finishJudging(outlines: outlines, poses: poses, image: image, lines: lines, cutout: cut)
             }
         }
     }
 
-    private func finishJudging(outlines: [Int: [CGPoint]], poses: [Int: Pose], image: CGImage?) {
+    private func finishJudging(outlines: [Int: [CGPoint]], poses: [Int: Pose], image: CGImage?, lines: [Int: BodyOutline] = [:],
+                               cutout: PlayerCutout? = nil) {
         guard let image else { nextRound(); return }
         var results = mode.judge(poses: poses, outlines: outlines, players: activePlayers, settings: settings)
         var anyHit = false
@@ -1488,7 +1653,7 @@ final class GameEngine: ObservableObject {
             results[id] = r
         }
         items = mode.items(phase: .frozen, progress: 1)
-        let snap = Snapshot(image: image, items: items, poses: poses, results: results, title: "\(modeTitle) · Round \(round + 1)")
+        let snap = Snapshot(image: image, items: items, poses: poses, results: results, title: "\(modeTitle) · Round \(round + 1)", outlines: lines, cutout: cutout)
         snapshot = snap
         snapshots.append(snap)
         if snapshots.count > 30 { snapshots.removeFirst() }
@@ -1710,6 +1875,8 @@ final class GameEngine: ObservableObject {
 /// (dodge, game), `-JomSnapDemoMode <ModeKind raw value>` and `-JomSnapDemoStage <0-based stage>` (game, intro, stages),
 /// `-JomSnapDemoFreeze <0...1>` (game: hold the round that far into its live part), `-JomSnapDemoHold snap|scoreboard`
 /// with `-JomSnapDemoSnapAt <seconds>` (game: hold the SNAP! moment that long after the snap, or the points screen).
+/// `-JomSnapDemoCrowd YES` (game) adds five people watching, one of them walking back and forth in front of the players,
+/// and logs how often each player's track was on the right body. `-JomSnapDemoWorld YES` turns the game world on.
 /// Never in Release builds.
 enum ScreenshotDemo {
     static var scene: String? { UserDefaults.standard.string(forKey: "JomSnapDemo") }
@@ -1726,6 +1893,8 @@ enum ScreenshotDemo {
     static var freeze: Double { min(0.95, max(0, UserDefaults.standard.double(forKey: "JomSnapDemoFreeze"))) }
     /// "snap" holds the snapshot moment `snapAt` seconds after the snap; "scoreboard" holds the points screen.
     static var hold: String { UserDefaults.standard.string(forKey: "JomSnapDemoHold") ?? "" }
+    static var world: Bool { UserDefaults.standard.bool(forKey: "JomSnapDemoWorld") }
+    static var crowd: Bool { UserDefaults.standard.bool(forKey: "JomSnapDemoCrowd") }
     static var snapAt: Double { max(0, UserDefaults.standard.double(forKey: "JomSnapDemoSnapAt")) }
     /// The dodge, game and intro scenes play the TV way: whole bodies, standing back from the camera.
     static var fullBody: Bool { scene == "dodge" || scene == "game" || scene == "intro" }
@@ -1763,6 +1932,7 @@ extension GameEngine {
         s.tabletop = !ScreenshotDemo.fullBody
         s.mirrorView = true
         s.upperBodyOnly = !ScreenshotDemo.fullBody
+        s.gameWorld = ScreenshotDemo.world
         s.tabletopOrientation = ScreenshotDemo.portrait ? .portrait : .landscape
         settings = s
         DispatchQueue.main.async { OrientationLock.refresh() }
@@ -1839,6 +2009,10 @@ extension GameEngine {
     private func demoFrame(time: Double) {
         let portrait = ScreenshotDemo.portrait
         let size = portrait ? CGSize(width: 720, height: 1280) : CGSize(width: 1280, height: 720)
+        if ScreenshotDemo.crowd && ScreenshotDemo.fullBody {
+            demoCrowdFrame(time: time)
+            return
+        }
         let image = Self.demoRoom(size)
         let xs: [CGFloat] = portrait ? [0.22, 0.5, 0.78] : [0.25, 0.5, 0.75]
         // Who's playing: on Let's play!. Staging: on the middle game. Results: on Play again (the first tile).
@@ -1870,6 +2044,108 @@ extension GameEngine {
             }
         }
         ingest(image, poses, 0.6)
+    }
+
+    // MARK: The crowd demo
+
+    private struct DemoPerson {
+        let x: CGFloat
+        /// Size next to a demo player, and how far down the picture their feet are.
+        let size: CGFloat
+        let foot: CGFloat
+        let top: UIColor
+        let legs: UIColor
+    }
+
+    private static let demoCast: [DemoPerson] = {
+        func c(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat) -> UIColor { UIColor(red: r, green: g, blue: b, alpha: 1) }
+        return [
+            DemoPerson(x: 0.25, size: 1, foot: 0.93, top: c(0.85, 0.2, 0.2), legs: c(0.18, 0.22, 0.4)),
+            DemoPerson(x: 0.5, size: 0.86, foot: 0.93, top: c(0.95, 0.8, 0.2), legs: c(0.15, 0.15, 0.17)),
+            DemoPerson(x: 0.75, size: 1, foot: 0.93, top: c(0.2, 0.55, 0.85), legs: c(0.5, 0.42, 0.3)),
+            // Watching: two standing behind, one between the players, one at the side, and one who walks across in front.
+            DemoPerson(x: 0.37, size: 0.8, foot: 0.8, top: c(0.4, 0.4, 0.42), legs: c(0.2, 0.2, 0.25)),
+            DemoPerson(x: 0.62, size: 0.84, foot: 0.81, top: c(0.25, 0.5, 0.3), legs: c(0.3, 0.25, 0.2)),
+            DemoPerson(x: 0.1, size: 0.82, foot: 0.8, top: c(0.85, 0.85, 0.85), legs: c(0.2, 0.3, 0.55)),
+            DemoPerson(x: 0.91, size: 0.8, foot: 0.8, top: c(0.6, 0.35, 0.65), legs: c(0.15, 0.15, 0.17)),
+            DemoPerson(x: 0, size: 1.08, foot: 0.99, top: c(0.3, 0.32, 0.36), legs: c(0.35, 0.3, 0.28)),
+        ]
+    }()
+    /// Frames each demo player was seen, and on the right, wrong or no body.
+    private static var demoScore = (seen: 0, right: 0, wrong: 0)
+
+    /// Draws painted people in a room, and hides whoever the walker covers, like the body tracker would.
+    private func demoCrowdFrame(time: Double) {
+        let size = CGSize(width: 1280, height: 720), aspect = size.width / size.height
+        let locked = ScreenshotDemo.lockedAt != nil
+        // The walker crosses in 5 seconds, then waits outside for 2.
+        let lap = time.truncatingRemainder(dividingBy: 14)
+        let walk = lap < 5 ? lap / 5 : (lap < 7 ? -1 : (lap < 12 ? 1 - (lap - 7) / 5 : -1))
+        var drawn: [(who: Int, pose: Pose)] = []
+        for (i, p) in Self.demoCast.enumerated() {
+            if !locked && i > 2 { continue }
+            if i == 7 && walk < 0 { continue }
+            let x = i == 7 ? CGFloat(-0.05 + 1.1 * walk) : p.x + 0.012 * CGFloat(sin(time * 1.3 + Double(i) * 2))
+            let flat = i < 3 ? Self.demoFullPose(x: x, dance: i == 0 ? 1 : nil, time: time * 0.4) : Self.demoFullPose(x: x)
+            var pts: [Joint: CGPoint] = [:]
+            for (j, q) in flat.points { pts[j] = CGPoint(x: x + (q.x - x) * p.size, y: p.foot + (q.y - 0.93) * p.size) }
+            drawn.append((i, Pose(points: pts)))
+        }
+        let w = 640, h = 360
+        guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                  space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+              let data = ctx.data else { return }
+        ctx.draw(Self.demoRoom(size), in: CGRect(x: 0, y: 0, width: w, height: h))
+        ctx.translateBy(x: 0, y: CGFloat(h))
+        ctx.scaleBy(x: CGFloat(h), y: -CGFloat(h))
+        ctx.setLineCap(.round)
+        let skin = UIColor(red: 0.85, green: 0.65, blue: 0.52, alpha: 1)
+        // The ones at the back first.
+        for d in drawn.sorted(by: { Self.demoCast[$0.who].foot < Self.demoCast[$1.who].foot }) {
+            let look = Self.demoCast[d.who]
+            let hipY = d.pose.hipMid?.y ?? 0, neckY = d.pose[.neck]?.y ?? 0
+            let limbs = OutlineMath.limbs(d.pose, aspect: aspect)
+            func paint(_ color: UIColor, _ pick: (OutlineMath.Limb) -> Bool) {
+                ctx.setStrokeColor(color.cgColor)
+                for l in limbs where pick(l) {
+                    ctx.setLineWidth(l.r * 2)
+                    ctx.move(to: l.a)
+                    ctx.addLine(to: CGPoint(x: l.b.x, y: l.b.y + 0.0001))
+                    ctx.strokePath()
+                }
+            }
+            let r = d.pose.height
+            paint(look.legs) { max($0.a.y, $0.b.y) > hipY + 0.02 && $0.r > 0.03 * r }
+            paint(skin) { $0.r < 0.03 * r || ($0.a.y < neckY && $0.r > 0.055 * r) || ($0.r < 0.035 * r && $0.r > 0.0335 * r) }
+            paint(look.top) { $0.r >= 0.04 * r && $0.a.y >= neckY - 0.001 && max($0.a.y, $0.b.y) <= hipY + 0.001 }
+        }
+        guard let image = ctx.makeImage() else { return }
+        let px = data.assumingMemoryBound(to: UInt8.self)
+        var seen: [(who: Int, pose: Pose)] = []
+        let walker = drawn.first { $0.who == 7 }
+        for d in drawn {
+            if let walker, d.who != 7, abs(d.pose.center.x - walker.pose.center.x) < 0.05 { continue }
+            var pose = d.pose
+            pose.clothes = ClothesPrint(pose: pose, aspect: aspect) { p in
+                let at = min(h - 1, Int(p.y * CGFloat(h))) * w * 4 + min(w - 1, Int(p.x * CGFloat(w))) * 4
+                return (r: Float(px[at]) / 255, g: Float(px[at + 1]) / 255, b: Float(px[at + 2]) / 255)
+            }
+            seen.append((d.who, pose))
+        }
+        ingest(image, seen.map(\.pose).shuffled(), 0.6)
+
+        guard locked else { return }
+        for d in seen where d.who < 3 {
+            // Slots go by profile: Mei (the middle one) first, then Arjun and Sofia.
+            guard let t = tracker.tracks[[1, 0, 2][d.who]] else { continue }
+            Self.demoScore.seen += 1
+            if t.lastFrame == tracker.frame { if t.pose.center == d.pose.center { Self.demoScore.right += 1 } else { Self.demoScore.wrong += 1 } }
+        }
+        if Self.demoScore.seen >= 900 {
+            let s = Self.demoScore
+            Diagnostics.log("Crowd demo: right body \(s.right * 100 / s.seen)%, wrong body \(s.wrong * 100 / s.seen)% of \(s.seen) looks")
+            Self.demoScore = (0, 0, 0)
+        }
     }
 
     /// A whole standing body in a landscape camera picture, about three quarters of the picture tall. `dance`

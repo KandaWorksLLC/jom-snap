@@ -80,11 +80,9 @@ struct ModeShape: View {
             PalView(sprite: sprite, rise: rise, state: state, time: t)
                 .frame(width: radius * size.height * 2.4, height: radius * size.height * 2.4)
                 .position(pt(center))
-        case let .rocket(center, side, fuel, lo, hi, color, gauge, state, sprite):
-            RocketView(fuel: fuel, zoneLo: lo, zoneHi: hi, color: PlayerPalette.color(color), gauge: gauge, state: state,
-                       sprite: sprite, time: t, scale: scale)
-                .frame(width: side * size.height * 1.6, height: side * size.height * 1.5)
-                .position(pt(center))
+        case let .tug(state):
+            TugView(state: state, time: t, scale: scale)
+                .frame(width: size.width, height: size.height)
         default:
             EmptyView()
         }
@@ -820,72 +818,6 @@ struct PalView: View {
                     .offset(y: -s * 0.1)
             }
             .frame(width: s, height: s)
-        }
-    }
-}
-
-// MARK: - Rocket Pump
-
-/// A player's rocket (Kenney Space Kit parts, rendered) with its fuel gauge and green zone beside it. At the
-/// snapshot a rocket in the zone lifts off; an overfilled one wobbles.
-struct RocketView: View {
-    let fuel: Double
-    let zoneLo: Double
-    let zoneHi: Double
-    let color: Color
-    let gauge: Bool
-    let state: Int
-    let sprite: String
-    let time: Double
-    let scale: CGFloat
-
-    var body: some View {
-        GeometryReader { g in
-            let w = g.size.width, h = g.size.height
-            let barW = w * 0.2, barH = h * 0.9
-            HStack(alignment: .bottom, spacing: w * 0.06) {
-                ZStack(alignment: .bottom) {
-                    // Exhaust: bigger with more fuel, huge on lift-off.
-                    Image(systemName: "flame.fill")
-                        .font(.system(size: h * (state == 1 ? 0.4 : 0.12 + 0.18 * min(1, fuel)), weight: .black))
-                        .foregroundStyle(LinearGradient(colors: [Theme.sun, .orange, .red], startPoint: .top, endPoint: .bottom))
-                        .rotationEffect(.degrees(180))
-                        .opacity(fuel > 0.02 || state == 1 ? 1 : 0)
-                        .offset(y: h * 0.12)
-                    Image(sprite)
-                        .resizable()
-                        .interpolation(.high)
-                        .scaledToFit()
-                        .frame(height: h * 0.85)
-                        .rotationEffect(.degrees(state == 2 ? 12 * sin(time * 30) : 1.5 * sin(time * 20) * min(1, fuel)))
-                }
-                .offset(y: state == 1 ? -h * 0.35 : 0)
-                if gauge {
-                    ZStack(alignment: .bottom) {
-                        Capsule().fill(Theme.navy.opacity(0.7))
-                        // The green zone.
-                        Rectangle().fill(Theme.mint.opacity(0.85))
-                            .frame(height: barH * CGFloat(max(0, zoneHi - zoneLo)))
-                            .offset(y: -barH * CGFloat(max(0, zoneLo)))
-                        // The fuel level, in the player's color.
-                        Rectangle().fill(color)
-                            .frame(height: max(2, barH * 0.025))
-                            .offset(y: -barH * CGFloat(min(1, max(0, fuel))))
-                        Capsule().fill(color.opacity(0.45))
-                            .frame(height: barH * CGFloat(min(1, max(0, fuel))))
-                    }
-                    .frame(width: barW, height: barH)
-                    .clipShape(Capsule())
-                    .overlay(Capsule().stroke(Color.white, lineWidth: max(2, 3 * scale)))
-                } else {
-                    // Blind finish: the gauge is hidden.
-                    Capsule().fill(Theme.navy.opacity(0.7))
-                        .overlay(Text("?").font(Theme.font(barW * 0.9, .black)).foregroundStyle(.white).fixedSize())
-                        .frame(width: barW, height: barH)
-                        .overlay(Capsule().stroke(Color.white, lineWidth: max(2, 3 * scale)))
-                }
-            }
-            .frame(width: w, height: h, alignment: .bottom)
         }
     }
 }
