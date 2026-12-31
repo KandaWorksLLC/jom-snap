@@ -21,7 +21,7 @@ struct PhoneRootView: View {
                                onPlayers: { panel = .players }, onGallery: { panel = .gallery })
                 GearButton { panel = engine.phase == .title ? .settings : .home }
                     // The scores are at the top while playing, so the button moves to the bottom corner.
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: engine.phase.inRound && engine.phase != .modeIntro ? .bottomTrailing : .topTrailing)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: engine.phase.inRound && engine.phase != .modeIntro && engine.phase != .scoreboard ? .bottomTrailing : .topTrailing)
                     .padding(.vertical, 14)
                     .padding(.trailing, 20)
                 if lostTV && engine.isPaused { lostCard }

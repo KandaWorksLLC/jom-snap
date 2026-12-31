@@ -257,20 +257,22 @@ struct GameCanvas: View {
                 if let r = snap.results[id], let head = snap.poses[id]?.head {
                     RevealLabel(result: r, slot: id, scale: scale)
                         .scaleEffect(pop)
-                        .position(revealPoint(head, rise: rise))
+                        .position(revealPoint(head, pose: snap.poses[id], rise: rise))
                 }
             }
         }
         .frame(width: world.width, height: world.height)
     }
 
-    /// Where a player's points float: above their head, kept on screen.
-    private func revealPoint(_ head: CGPoint, rise: CGFloat) -> CGPoint {
+    /// Where a player's points float: above their head, or on the chest when they are too tall for that.
+    private func revealPoint(_ head: CGPoint, pose: Pose?, rise: CGFloat) -> CGPoint {
         let v = visibleWorld
         let left = v.minX * world.width + 90 * scale, right = max(left, v.maxX * world.width - 90 * scale)
         // Below the score chips, which stay at the top.
         let top = v.minY * world.height + (portrait ? 270 : 160) * scale
-        return CGPoint(x: min(max(head.x * world.width, left), right), y: max(top, head.y * world.height - 90 * scale - rise))
+        let over = head.y * world.height - 110 * scale
+        let y = over < top ? badgeY(head, pose) * world.height + 60 * scale - rise : max(top, over - rise)
+        return CGPoint(x: min(max(head.x * world.width, left), right), y: y)
     }
 
     // MARK: HUD
@@ -441,9 +443,10 @@ struct SnapshotCard: View {
                 }
                 if labels {
                     ForEach(Array(snapshot.results.keys.sorted()), id: \.self) { id in
-                        if let r = snapshot.results[id], let head = snapshot.poses[id]?.head {
+                        if let r = snapshot.results[id], let pose = snapshot.poses[id], let head = pose.head {
+                            let over = head.y * g.size.height - 100 * u
                             PointsPop(points: r.total, slot: id, size: 44 * u)
-                                .position(x: head.x * g.size.width, y: max(50 * u, head.y * g.size.height - 84 * u))
+                                .position(x: head.x * g.size.width, y: over < 34 * u ? badgeY(head, pose) * g.size.height : over)
                         }
                     }
                     PillBanner(text: "Jom Snap! · \(snapshot.title)", size: 24 * u)
@@ -492,6 +495,12 @@ struct RevealLabel: View {
                 .panel(radius: 18 * scale, depth: 4 * scale)
         }
     }
+}
+
+/// The middle of a player's chest (0...1): where a label goes when it doesn't fit over the head.
+private func badgeY(_ head: CGPoint, _ pose: Pose?) -> CGFloat {
+    let h = pose?.height ?? 0.5
+    return (pose?.shoulderMid?.y ?? head.y + 0.12 * h) + 0.13 * h
 }
 
 /// Each player's buddy and name floating above their head, so everyone can see who is who.
@@ -553,7 +562,10 @@ struct PlayerTagsLayer: View {
         let top = onScreen.minY * size.height + bar * scale
         let left = onScreen.minX * size.width + 50 * scale
         let right = max(left, onScreen.maxX * size.width - 50 * scale)
-        return CGPoint(x: min(max(head.x * size.width, left), right), y: max(top, head.y * size.height - lift))
+        // No room over a tall player's head: on the chest like a badge, never over the face.
+        var y = head.y * size.height - lift
+        if y < top { y = badgeY(head, pose) * size.height }
+        return CGPoint(x: min(max(head.x * size.width, left), right), y: max(top, y))
     }
 }
 

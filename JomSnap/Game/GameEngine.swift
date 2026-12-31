@@ -227,7 +227,7 @@ final class GameEngine: ObservableObject {
         }
         let world = settings.gameWorld && heat < 2
         // Kept through a missed moment, so the world doesn't flash back to the room.
-        if !world || now - cutoutAt > 0.6 { cutout = nil }
+        if !world || now - cutoutAt > 1.5 { cutout = nil }
         // The game world needs the players as often as the phone can cut them out; a line can wait longer.
         let every = world ? (heat > 0 ? 0.06 : 0) : (heat > 0 ? 0.2 : 0.08)
         guard !outlineMaker.busy, now - lastOutline > every else { return }
@@ -544,12 +544,12 @@ final class GameEngine: ObservableObject {
         } else {
             // Kept short: upright, the hint card only fits about two lines of 50 letters.
             let who = mainPlayer.map { "\($0.name): " } ?? ""
-            let lead = who + "raise your hand, move onto Let's play! and hold for \(pickHoldText)."
+            let lead = who + "raise your hand and hold it on Let's play!"
             let extras = players.filter { seat($0) == .extra }.map(\.name)
             if !extras.isEmpty {
                 newHint = "Only 4 can play: \(Self.joined(extras)) \(extras.count == 1 ? "sits" : "sit") out. " + lead
             } else if seats.contains(.unknown) {
-                newHint = "Not a player yet? Add yourself on the phone first. " + lead
+                newHint = "New here? Add yourself on the phone. " + lead
             } else if seats.contains(.checking) {
                 newHint = "Everyone, look at the camera. " + lead
             } else {
@@ -1964,7 +1964,8 @@ extension GameEngine {
         startIdentify()
         let started = CACurrentMediaTime()
         var named = false
-        let t = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
+        // Half the camera's speed: the simulator is slow, and players it can't keep up with count as missing.
+        let t = Timer(timeInterval: 1.0 / 15.0, repeats: true) { [weak self] _ in
             guard let self else { return }
             let time = CACurrentMediaTime() - started
             self.demoFrame(time: time)

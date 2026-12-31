@@ -428,9 +428,10 @@ struct TugView: View {
                     }
                 }
                 if let c = state.call {
-                    call(c, h: h).position(x: w / 2, y: (visible.minY + visible.height * 0.19) * h)
+                    call(c, h: h).position(x: w / 2, y: (visible.minY + visible.height * 0.735) * h)
                 }
-                track.position(x: w / 2, y: (visible.maxY - visible.height * 0.21) * h)
+                // Between the team names. The calls are low down, so neither hides a face.
+                track.position(x: w / 2, y: visible.minY * h + 57 * scale)
             }
         }
     }
