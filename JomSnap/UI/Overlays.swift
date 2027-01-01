@@ -210,21 +210,14 @@ struct ScoreboardOverlay: View {
                         .opacity(shown ? 1 : 0)
                         .animation(Theme.bounce, value: shown)
                 }
-                if p.cleanStreak == 2 {
-                    Text("One more clean round: +\(GameEngine.fireBonus)")
-                        .font(Theme.font(15 * scale, .heavy)).foregroundStyle(Theme.ink)
-                        .lineLimit(1).minimumScaleFactor(0.6)
-                        .padding(.horizontal, 10 * scale)
-                        .frame(height: 24 * scale)
-                        .background(Capsule().fill(Theme.sun))
-                }
             }
             Spacer(minLength: 0)
             VStack(alignment: .trailing, spacing: 0) {
-                Text(Self.signed(p.lastDelta))
+                // The round out of 10, and the game so far: the average of the rounds, also out of 10.
+                Text(p.lastDelta.text)
                     .font(Theme.font(44 * scale, .black))
-                    .foregroundStyle(p.lastDelta < 0 ? Self.minus : Theme.ink)
-                Text("Total \(p.score)").font(Theme.font(16 * scale, .heavy)).foregroundStyle(Theme.soft)
+                    .foregroundStyle(Theme.ink)
+                Text("Overall \(p.score.text)").font(Theme.font(16 * scale, .heavy)).foregroundStyle(Theme.soft)
             }
             .fixedSize()
         }
@@ -247,12 +240,11 @@ struct ScoreboardOverlay: View {
             }
             Text(line.text).foregroundStyle(Theme.soft).lineLimit(wraps ? 2 : 1).minimumScaleFactor(wraps ? 0.8 : 0.6)
                 .fixedSize(horizontal: false, vertical: wraps)
-            Text(Self.signed(line.points)).foregroundStyle(color).fixedSize()
+            Text(line.points.signed).foregroundStyle(color).fixedSize()
         }
         .font(Theme.font(17 * scale, .heavy))
     }
 
-    static func signed(_ n: Int) -> String { n > 0 ? "+\(n)" : (n < 0 ? "−\(-n)" : "0") }
 }
 
 /// The match is over: everyone's best snap stands on the winners' podium with their buddy and points, and the main
@@ -358,7 +350,7 @@ struct ResultsOverlay: View {
         let points: CGFloat = (i < 2 ? 44 : 34) * unit
         stand(p, first: i == 0, width: 150 * unit)
             .position(x: top.x, y: top.y - 88 * unit)
-        Text("\(p.score)")
+        Text(p.score.text)
             .font(Theme.font(points, .black))
             .foregroundStyle(i == 3 ? Color.white : Theme.ink)
             .position(label)
@@ -398,7 +390,7 @@ struct ResultsOverlay: View {
                         BuddyView(slot: p.slot, size: 58 * scale, border: false)
                         Text(p.name).font(Theme.font(28 * scale, .black)).foregroundStyle(Theme.ink).lineLimit(1)
                         Spacer(minLength: 0)
-                        Text("\(p.score)").font(Theme.font(36 * scale, .black)).foregroundStyle(Theme.ink)
+                        Text(p.score.text).font(Theme.font(36 * scale, .black)).foregroundStyle(Theme.ink)
                     }
                     .padding(.horizontal, 20 * scale)
                     .frame(width: 520 * scale, height: 78 * scale)

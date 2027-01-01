@@ -181,10 +181,15 @@ struct Player: Identifiable {
     var id: Int
     var avatar: CGImage?
     var avatarQuality: Float = -1
-    var score = 0
-    var lastDelta = 0
+    /// Every round's points this match, added up, and how many rounds that is. A player's score is the average,
+    /// so a perfect game is 10 in every game, whatever the number of rounds (Kelvin, 2027-01-01: "make perfect
+    /// score 10 in all game modes and introduce decimals").
+    var pointsSum: Points = 0
+    var roundsScored = 0
+    /// The last round's points (out of 10).
+    var lastDelta: Points = 0
     var lives = 3
-    /// Clean rounds in a row; the third adds GameEngine.fireBonus.
+    /// Clean rounds in a row (the points screen cheers the third).
     var cleanStreak = 0
     var isReady = false
     var pose: Pose?
@@ -198,6 +203,19 @@ struct Player: Identifiable {
     var colorSlot: Int?
 
     var color: Color { PlayerPalette.color(slot) }
+
+    /// The match score so far: the average of the rounds, out of 10 with one decimal.
+    var score: Points { Points.average(pointsSum, over: roundsScored) }
+    /// The match score before the last round, for the points screen's shuffle into the new order.
+    var scoreBefore: Points { Points.average(pointsSum - lastDelta, over: roundsScored - 1) }
+
+    /// Starts a match.
+    mutating func clearScore() {
+        pointsSum = 0
+        roundsScored = 0
+        lastDelta = 0
+        cleanStreak = 0
+    }
     /// Which color and animal buddy the player has.
     var slot: Int { colorSlot ?? id }
     var name: String { profileName ?? "P\(id + 1)" }
@@ -386,9 +404,9 @@ enum DrawItem {
 // MARK: - Round results and snapshots
 
 struct RoundResult {
-    var delta = 0
-    var bonus = 0
-    var total = 0
+    /// The round's points as the game judged them; the engine keeps them inside 0...10 as `total`.
+    var delta: Points = 0
+    var total: Points = 0
     var hitPoints: [CGPoint] = []
     var goodPoints: [CGPoint] = []
     var note = ""
@@ -396,21 +414,70 @@ struct RoundResult {
     var streakEligible = false
     var lostLife = false
     /// The round line by line for the points screen. They add up to `total` once the engine has added the
-    /// 0-to-10 limit and the streak bonus (GameEngine.finishJudging).
+    /// 0-to-10 limit (GameEngine.finishJudging).
     var lines: [ScoreLine] = []
+}
+
+/// Points with one decimal, kept as whole tenths so the points screen's lines always add up exactly to the round's
+/// points (Kelvin, 2027-01-01: "make perfect score 10 in all game modes and introduce decimals"). Every round, and
+/// every player's score for a whole game, is out of 10. A whole-number literal still reads as points: `2` is 2.0.
+/// (No `*` and no decimal literals on purpose: more ways to read an everyday sum make Xcode's type checker slow.)
+struct Points: Hashable, Comparable, ExpressibleByIntegerLiteral {
+    private(set) var tenths: Int
+
+    init(tenths: Int) { self.tenths = tenths }
+    init(integerLiteral value: Int) { tenths = value * 10 }
+    /// Whole points.
+    init(_ value: Int) { tenths = value * 10 }
+    /// Rounded to the nearest tenth.
+    init(_ value: Double) { tenths = value.isFinite ? Int((value * 10).rounded()) : 0 }
+    init(_ value: CGFloat) { self.init(Double(value)) }
+
+    /// A perfect round, and a perfect game.
+    static let perfect: Points = 10
+
+    var value: Double { Double(tenths) / 10 }
+
+    /// `share` (0...1) of these points, rounded to a tenth.
+    func times(_ share: CGFloat) -> Points { Points(Double(tenths) * Double(share) / 10) }
+
+    /// The average of `count` rounds that add up to `sum`, rounded to a tenth.
+    static func average(_ sum: Points, over count: Int) -> Points {
+        count <= 0 ? 0 : Points(tenths: Int((Double(sum.tenths) / Double(count)).rounded()))
+    }
+
+    static func + (a: Points, b: Points) -> Points { Points(tenths: a.tenths + b.tenths) }
+    static func - (a: Points, b: Points) -> Points { Points(tenths: a.tenths - b.tenths) }
+    static prefix func - (a: Points) -> Points { Points(tenths: -a.tenths) }
+    static func += (a: inout Points, b: Points) { a.tenths += b.tenths }
+    static func -= (a: inout Points, b: Points) { a.tenths -= b.tenths }
+    static func < (a: Points, b: Points) -> Bool { a.tenths < b.tenths }
+
+    /// "7.5", "10.0", "0.0": always one decimal, so every score reads the same way.
+    var text: String {
+        let t = abs(tenths)
+        return (tenths < 0 ? "−" : "") + "\(t / 10).\(t % 10)"
+    }
+
+    /// "+2.5", "−1.0", "0.0": a line's points on the points screen.
+    var signed: String { tenths > 0 ? "+" + text : text }
+}
+
+extension Sequence where Element == Points {
+    var sum: Points { reduce(0, +) }
 }
 
 /// One line on the points screen: what a player touched or did in a round, and the points it added or took off
 /// (Kelvin, 2026-12-11: "include what was touched and the points added or deducted").
 struct ScoreLine: Hashable {
     var text: String
-    var points: Int
+    var points: Points
     /// A picture of what was touched or caught (one of our 3D models in the asset catalog), if there is one.
     var art: String?
     /// Otherwise an SF Symbol.
     var symbol: String?
 
-    init(_ text: String, _ points: Int, art: String? = nil, symbol: String? = nil) {
+    init(_ text: String, _ points: Points, art: String? = nil, symbol: String? = nil) {
         self.text = text
         self.points = points
         self.art = art

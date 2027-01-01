@@ -47,9 +47,10 @@ extension ModeKind {
                     HowToPanel(picture: .art("Camera"), caption: "Hold still at SNAP!")]
         case .statueTag:
             let watcher = StatueWatcher(rawValue: w) ?? .tiger
-            return [HowToPanel(picture: .art(watcher.back), caption: "Back turned: DANCE!", points: "+1 +2 +3"),
-                    HowToPanel(picture: .art(watcher.front), mark: .avoid, caption: "Looking: FREEZE!", points: "−1", good: false),
-                    HowToPanel(picture: .art("ActDance"), caption: "Jump, arms up!", points: "+3")]
+            // Dancing earns up to 6, the statues up to 4, and every wiggle while one looks costs (2027-01-01).
+            return [HowToPanel(picture: .art(watcher.back), caption: "Back turned: DANCE BIG!", points: "Up to 6"),
+                    HowToPanel(picture: .art(watcher.front), caption: "Looking: FREEZE!", points: "Up to 4"),
+                    HowToPanel(picture: .art("ActDance"), mark: .avoid, caption: "Move while it looks", points: "−1", good: false)]
         case .funnyFaces:
             return [HowToPanel(picture: .face(.bigO), caption: "Copy the face"),
                     HowToPanel(picture: .art("Camera"), caption: "Look at the camera"),

@@ -51,20 +51,22 @@ enum ModeKind: String, CaseIterable, Identifiable {
         }
     }
 
-    /// The scoring rules, one line for the how-to-play card. Every game scores a round from 0 to 10 (Kelvin,
-    /// 2026-12-11: "Review all point systems and make sure they make sense"), so games compare fairly in Party
-    /// mode and stage stars mean the same everywhere. Three clean rounds in a row add a +5 "On fire" bonus.
+    /// The scoring rules, one line for the how-to-play card. Every game scores a round from 0 to 10 with one decimal
+    /// (Kelvin, 2026-12-11: "Review all point systems and make sure they make sense"; 2027-01-01: "make perfect
+    /// score 10 in all game modes and introduce decimals"), and a player's score for the game is the average of their
+    /// rounds, so a perfect game is 10 too, games compare fairly in Party mode and stage stars mean the same
+    /// everywhere.
     var scoring: String {
         switch self {
         case .boxDodge: return "Clean dodge +6 · Star +2 each · Bonks cost dodge points (head: all 6)"
         case .holeInWall: return "Up to 10 for fitting the hole · A perfect fit is 10"
-        case .statueTag: return "Dance moves +1, +2, +3 · Moving while watched −1 for each watcher looking"
-        case .funnyFaces: return "The right face 10 · Close +1 to +5"
+        case .statueTag: return "Big dance moves up to 6 · Still at every freeze up to 4 · Moving while watched −1 for each watcher"
+        case .funnyFaces: return "The right face 10 · Close up to 5"
         case .laserGrid: return "Untouched 10 · Zapped arm or leg −3, body −5, head: no points"
         case .mirrorMe: return "Up to 10 for a close copy · The leader gets the copiers' average"
         case .paintSplat: return "Your color +2 · Wrong color −1 · Black ink −2 · Up to 10"
         case .hotPotato: return "Safe at the boom +7 · Got out from under it +3"
-        case .rubberBand: return "Cleared +8, big clearance +2 · Nearly +3"
+        case .rubberBand: return "Cleared 8, up to 10 with room to spare · Nearly up to 3"
         case .teamShape: return "Team cover up to +6 · Your own coins up to +4"
         case .rhythmDodge: return "+1 per clean beat · No misses +2"
         case .bossBattle: return "Weak spot +2 (up to 3) · Dodged the lightning +4"
@@ -341,14 +343,14 @@ protocol GameMode: AnyObject {
     /// Statue Tag: true while a watcher is looking (freeze!), false while players dance; nil in other games.
     var freezing: Bool? { get }
     /// Points each player has won so far this round, for games that score as they go (shown over their heads).
-    var tally: [Int: Int] { get }
+    var tally: [Int: Points] { get }
 }
 
 extension GameMode {
     var quietLiveHUD: Bool { false }
     var jomFrom: Double { 0 }
     var freezing: Bool? { nil }
-    var tally: [Int: Int] { [:] }
+    var tally: [Int: Points] { [:] }
     var needsOutlines: Bool { false }
     var needsFaces: Bool { false }
     func setFaces(_ faces: [Int: VisionJobs.FaceReading]) {}
@@ -667,12 +669,12 @@ final class BoxDodgeMode: GameMode {
                 }
             }
 
-            r.delta = Judge.dodgePoints(hit, outOf: 6) + grabbed * 2
+            r.delta = Judge.dodgePoints(hit, outOf: 6) + Points(grabbed * 2)
             r.lines = Judge.dodgeLines(by.mapValues { k in
                 let art = boxes[k].look.sprite
                 return Judge.Toucher(name: ArtName.of(art), verb: "bonked", art: art)
             }, outOf: 6)
-            if grabbed > 0 { r.lines.append(ScoreLine(Judge.count(grabbed, "Star"), grabbed * 2, art: "Star")) }
+            if grabbed > 0 { r.lines.append(ScoreLine(Judge.count(grabbed, "Star"), Points(grabbed * 2), art: "Star")) }
             r.clean = hit.isEmpty
             if hit.isEmpty {
                 r.note = grabbed == Self.starsPerRound ? "Clean, with both stars!" : (grabbed > 0 ? "Star grabbed! Clean!" : "Clean!")
@@ -716,10 +718,23 @@ final class StatueTagMode: GameMode {
     private(set) var telegraphDuration = 1.6
     private(set) var liveDuration = 10.0
 
-    // Statue Tag as Kelvin asked for it (2026-12-11): points live while dancing (+1, +2 or +3 by how hard the
-    // move is), minus points live for every move while a watcher looks (each looking watcher takes one), the
-    // watchers turn slowly instead of a timer, more watchers and less predictable turns stage by stage, and short
-    // freezes, so it's more dancing than freezing. Every round is still 0 to 10.
+    // Statue Tag as Kelvin asked for it (2026-12-11): points live while dancing (more for harder moves), minus points
+    // live for every move while a watcher looks (each looking watcher takes one), the watchers turn slowly instead of
+    // a timer, more watchers and less predictable turns stage by stage, and short freezes, so it's more dancing than
+    // freezing.
+    // Kelvin after playing 1.15 (2027-01-01): "Dance and freeze is still too easy. Make freeze check a lot more
+    // strict ... This game is currently dance to max points and almost never minus points". The freeze check used to
+    // average every joint's movement, so a whole arm could wave while the rest stood still; it now catches any part of
+    // the body that moves a few centimetres (`movedParts`), judged on the middle of the last few camera frames so
+    // Vision's wobble can't. Dancing earns at most 6 of a round's 10 points, and only with big moves all the way
+    // through; the other 4 are for the statues, a share for every freeze held perfectly still.
+
+    /// Dance points top out at 6 and the statues earn the other 4, so a perfect round is 10.
+    static let danceMax: Points = 6
+    static let statueMax: Points = 4
+    /// Dancing full marks: moves worth this much on average (a groove is 1, arms up or a big move 2, a jump, a
+    /// squat or both hands up 3), one a second, all round.
+    private static let topDance = 2.5
 
     /// One turn of one watcher: it turns round over `turn` seconds (stopping partway for `pause` seconds on the
     /// sneaky ones), looks for `hold` seconds, then turns back over `back` seconds. A fake turn (`depth` < 1)
@@ -738,25 +753,35 @@ final class StatueTagMode: GameMode {
     private var turns: [[Turn]] = []
     private var finalStart: Double = 7
     private var grace = 0.35
-    private var freezeLimit: CGFloat = 0.06
+    /// How far each part of the body may move while frozen, as a share of the stage 1 limits (see `stillParts`).
+    private var strictness: CGFloat = 1
     private var upper = false
     private var aspect: CGFloat = 16.0 / 9.0
     /// From stage 7 the statues hold a pose at the last freeze: the pose, and its card.
     private var statuePose: PoseTemplate?
     private var card: [Joint: CGPoint] = [:]
     private var lastPoseName: String?
+    /// How many dance moves someone dancing non-stop gets this round, and each freeze's share of the statue points.
+    private var danceBeats = 8
+    private var shares: [Points] = []
 
-    /// Round points so far (0...10), what dancing added and freezing took off, by player slot.
-    private var points: [Int: Int] = [:]
-    private var danceWon: [Int: Int] = [:]
+    /// Round points so far (0...10), and what dancing, the statues and getting caught added up to, by player slot.
+    private var points: [Int: Points] = [:]
+    private var danceValue: [Int: Int] = [:]
+    private var danceWon: [Int: Points] = [:]
     private var moves: [Int: Int] = [:]
-    private var caughtLost: [Int: Int] = [:]
+    private var statueWon: [Int: Points] = [:]
+    private var statuesHeld: [Int: Int] = [:]
+    private var caughtLost: [Int: Points] = [:]
     private var caughtTimes: [Int: Int] = [:]
     private var finalMovers: [Int: [CGPoint]] = [:]
-    /// Recent poses (for how far each player moved), the pose a frozen player must hold, and the hips' usual height.
+    /// Recent poses (for dance moves), each player's last few camera frames (for the freeze check), the statue a
+    /// frozen player must hold, and the hips' usual height.
     private var history: [Int: [(t: Double, pose: Pose)]] = [:]
+    private var frames: [Int: [Pose]] = [:]
     private var lastAward: [Int: Double] = [:]
-    private var still: [Int: Pose] = [:]
+    private var still: [Int: (points: [Joint: CGPoint], height: CGFloat)] = [:]
+    private var over: [Int: Int] = [:]
     private var lastCaught: [Int: Double] = [:]
     private var level: [Int: (y: CGFloat, t: Double)] = [:]
     private var heads: [Int: CGPoint] = [:]
@@ -766,10 +791,18 @@ final class StatueTagMode: GameMode {
     private var frozenNow = false
     private var lookStart: Double = 0
     private var wasTurning = false
+    /// Freezes so far this round, and who was checked and who was caught in the one going on.
+    private var freezes = 0
+    private var checked: [Int: Int] = [:]
+    private var caughtNow: Set<Int> = []
+    /// How much each player's joints wobble in the camera while they stand still (the last 40 frames' jitter, in
+    /// body heights), kept for the whole match: the freeze check never catches a move smaller than a clear step
+    /// above it. A small child far from the camera wobbles more than an adult close by.
+    private var wobble: [Int: [Joint: [CGFloat]]] = [:]
 
     var jomFrom: Double { finalStart }
     var freezing: Bool? { frozenNow }
-    var tally: [Int: Int] { points }
+    var tally: [Int: Points] { points }
 
     func startRound(_ ctx: RoundContext) {
         let i = ctx.level
@@ -779,11 +812,16 @@ final class StatueTagMode: GameMode {
         let n = i <= 2 ? 1 : (i <= 6 ? 2 : 3)
         let first = StatueWatcher(rawValue: i / 2) ?? .tiger
         watchers = (0..<n).map { StatueWatcher(rawValue: (first.rawValue + $0 * 2) % StatueWatcher.allCases.count) ?? .tiger }
-        plan(level: i, watchers: n)
         telegraphDuration = 1.6 + ctx.settings.tvDelay
-        // Players see the TV a moment late, so a frozen player has a moment more there.
-        grace = max(0.25, 0.4 - 0.015 * Double(i)) + ctx.seenDelay
-        freezeLimit = 0.065 - 0.002 * CGFloat(i) - (i >= 8 ? 0.008 : 0)
+        let looks = plan(level: i, watchers: n)
+        danceBeats = countBeats()
+        // A share of the statue points for every freeze, the last one included.
+        shares = Judge.spread(Self.statueMax, weights: Array(repeating: 1, count: looks + 1))
+        // A moment to come to a stop once a watcher looks, shorter stage by stage (the statue is then the middle of
+        // the next few frames). Players see the TV a moment late, so a frozen player has a moment more there.
+        grace = max(0.3, 0.55 - 0.025 * Double(i)) + ctx.seenDelay
+        // Stricter stage by stage: on stage 10 a little over three quarters of stage 1's limits.
+        strictness = 1 - 0.025 * CGFloat(i)
         if i >= 6 {
             let pose = PoseTemplate.pick(upperBody: upper, level: i >= 7 ? 6 : 2, avoid: lastPoseName)
             statuePose = pose
@@ -794,14 +832,19 @@ final class StatueTagMode: GameMode {
             card = [:]
         }
         points = [:]
+        danceValue = [:]
         danceWon = [:]
         moves = [:]
+        statueWon = [:]
+        statuesHeld = [:]
         caughtLost = [:]
         caughtTimes = [:]
         finalMovers = [:]
         history = [:]
+        frames = [:]
         lastAward = [:]
         still = [:]
+        over = [:]
         lastCaught = [:]
         level = [:]
         heads = [:]
@@ -809,11 +852,15 @@ final class StatueTagMode: GameMode {
         seen = []
         frozenNow = false
         wasTurning = false
+        freezes = 0
+        checked = [:]
+        caughtNow = []
     }
 
     /// The round's turns. Slow, regular turns on stage 1; then quicker turns, surprise timing, fake turns that stop
-    /// halfway, and sneaky pauses mid-turn, stage by stage. The freezes stay short (about a second).
-    private func plan(level i: Int, watchers n: Int) {
+    /// halfway, and sneaky pauses mid-turn, stage by stage. The freezes stay short (about a second). Returns how many
+    /// times the watchers really look before the last freeze.
+    private func plan(level i: Int, watchers n: Int) -> Int {
         let speed = max(0.65, 1.5 - 0.09 * Double(i))
         let looks = i <= 2 ? 1 : 2
         let fakes = i >= 7 ? 2 : (i >= 4 ? 1 : 0)
@@ -842,6 +889,22 @@ final class StatueTagMode: GameMode {
         turns = lists
         // The last freeze: the turn, then about a second and a half of standing still before the snap.
         liveDuration = t + speed + 1.5
+        return looks
+    }
+
+    /// How many moves someone dancing non-stop gets this round: one a second while every watcher is less than
+    /// halfway round, from the start of the telegraph (the same rules as `checkDance`).
+    private func countBeats() -> Int {
+        var n = 0, last = -100.0, t = -telegraphDuration
+        while t < liveDuration {
+            let nearest = watchers.indices.map { abs(facing($0, t)) }.max() ?? 0
+            if nearest < 0.5 && t - last >= 1.0 {
+                n += 1
+                last = t
+            }
+            t += 1.0 / 30
+        }
+        return max(3, n)
     }
 
     private static func ease(_ x: Double) -> Double {
@@ -877,19 +940,17 @@ final class StatueTagMode: GameMode {
         }
     }
 
-    /// How far the joints moved between two poses, on average, in body heights.
-    private static func travel(_ a: Pose, _ b: Pose) -> (CGFloat, [CGPoint]) {
+    /// How far the joints moved between two poses, on average, in body heights (for dance moves). Across is in
+    /// picture widths, so it's stretched by the picture's shape: side to side used to count about half.
+    private func travel(_ a: Pose, _ b: Pose) -> CGFloat {
         var sum: CGFloat = 0, n: CGFloat = 0
-        var far: [CGPoint] = []
         let h = max(b.height, 0.05)
         for (j, pt) in b.points {
             guard let q = a[j] else { continue }
-            let d = hypot(pt.x - q.x, pt.y - q.y) / h
-            sum += d
+            sum += hypot((pt.x - q.x) * aspect, pt.y - q.y) / h
             n += 1
-            if d > 0.1 { far.append(pt) }
         }
-        return (n >= 4 ? sum / n : 0, far)
+        return n >= 4 ? sum / n : 0
     }
 
     func tick(phase: RoundPhase, elapsed: Double, players: [Player]) {
@@ -906,10 +967,15 @@ final class StatueTagMode: GameMode {
         if looking > 0 && !frozenNow {
             frozenNow = true
             lookStart = t
+            freezes += 1
             still = [:]
+            over = [:]
+            checked = [:]
+            caughtNow = []
             SoundFX.shared.freeze()
         } else if frozenNow && looking == 0 && nearest < 0.5 {
             frozenNow = false
+            awardStatues(t: t)
             SoundFX.shared.dance()
         }
         for p in players {
@@ -920,8 +986,17 @@ final class StatueTagMode: GameMode {
             recent.append((t: t, pose: pose))
             recent.removeAll { t - $0.t > 0.6 }
             history[p.id] = recent
+            // The game ticks 30 times a second; a camera frame only counts once (a hot phone's camera is slower).
+            var last = frames[p.id] ?? []
+            let fresh = last.last?.points != pose.points
+            if fresh {
+                last.append(pose)
+                if last.count > 5 { last.removeFirst(last.count - 5) }
+                frames[p.id] = last
+            }
             if looking > 0 {
-                if t - lookStart >= grace { checkStill(p.id, pose, t: t, watching: looking) }
+                if fresh { noteWobble(p.id) }
+                if fresh && t - lookStart >= grace { checkStill(p.id, t: t, watching: looking) }
             } else if !frozenNow && nearest < 0.5 {
                 checkDance(p.id, pose, t: t, recent: recent)
             }
@@ -937,64 +1012,187 @@ final class StatueTagMode: GameMode {
         }
     }
 
-    /// Dancing: one move counts about once a second, +1 for any move, +2 with a hand up high or a big move, +3 for
-    /// a jump or a squat, or both hands up in a big move.
+    /// Dancing: one move counts about once a second, worth 1 for any move, 2 with a hand up high or a big move, 3 for
+    /// a jump or a squat, or both hands up in a big move. Moves worth `topDance` on average all round make the full
+    /// dance points.
     private func checkDance(_ id: Int, _ pose: Pose, t: Double, recent: [(t: Double, pose: Pose)]) {
         guard t - (lastAward[id] ?? -10) >= 1.0,
               let old = recent.first(where: { t - $0.t <= 0.35 }), t - old.t >= 0.2 else { return }
-        let m = Self.travel(old.pose, pose).0
+        let m = travel(old.pose, pose)
         guard m >= 0.05 else { return }
         let ups = pose.head.map { hd in [pose[.leftWrist], pose[.rightWrist]].compactMap { $0 }.filter { $0.y < hd.y }.count } ?? 0
         var hop: CGFloat = 0
         if !upper, let y = pose.hipMid?.y, let base = level[id]?.y { hop = (y - base) / max(0.05, pose.height) }
-        let award: Int
+        let value: Int
         let word: String
         if hop < -0.07 {
-            award = 3
+            value = 3
             word = "Jump!"
         } else if hop > 0.12 {
-            award = 3
+            value = 3
             word = "Squat!"
         } else if ups >= 2 && m >= 0.09 {
-            award = 3
+            value = 3
             word = "Super!"
         } else if ups >= 1 || m >= 0.12 {
-            award = 2
+            value = 2
             word = ups >= 1 ? "Arms up!" : "Big move!"
         } else {
-            award = 1
+            value = 1
             word = "Groove!"
         }
         lastAward[id] = t
         moves[id, default: 0] += 1
-        let have = points[id] ?? 0
-        let added = min(award, 10 - have)
-        points[id] = have + added
-        danceWon[id, default: 0] += added
-        pops.append((id: id, text: added > 0 ? "+\(added) \(word)" : "10 max!", good: true, at: t))
-        SoundFX.shared.plus(award)
+        let total = danceValue[id, default: 0] + value
+        danceValue[id] = total
+        let had = danceWon[id] ?? 0
+        let now = min(Self.danceMax, Self.danceMax.times(CGFloat(Double(total) / (Self.topDance * Double(danceBeats)))))
+        let added = now - had
+        danceWon[id] = now
+        points[id] = (points[id] ?? 0) + added
+        pops.append((id: id, text: added > 0 ? "\(added.signed) \(word)" : "Dance max!", good: true, at: t))
+        SoundFX.shared.plus(value)
     }
 
-    /// Frozen: every move while a watcher looks takes a point for each watcher looking (about once a second at
-    /// most), then the player must hold still from where they are now.
-    private func checkStill(_ id: Int, _ pose: Pose, t: Double, watching: Int) {
+    /// The body in parts for the freeze check, and how far each part may move on stage 1, in body heights: the head
+    /// and the body by their joints' average, an arm or a leg by its furthest joint (elbow or wrist, knee or ankle).
+    /// `mirror` is the other arm or leg: Vision sometimes swaps left and right for a moment, which isn't a move.
+    private static let stillParts: [(joints: [Joint], mirror: [Joint], limit: CGFloat, average: Bool, legs: Bool)] = [
+        ([.nose, .leftEye, .rightEye, .leftEar, .rightEar], [], 0.04, true, false),
+        ([.neck, .leftShoulder, .rightShoulder, .root, .leftHip, .rightHip], [], 0.03, true, false),
+        ([.leftElbow, .leftWrist], [.rightElbow, .rightWrist], 0.055, false, false),
+        ([.rightElbow, .rightWrist], [.leftElbow, .leftWrist], 0.055, false, false),
+        ([.leftKnee, .leftAnkle], [.rightKnee, .rightAnkle], 0.05, false, true),
+        ([.rightKnee, .rightAnkle], [.leftKnee, .leftAnkle], 0.05, false, true),
+    ]
+
+    /// Each joint's middle position over a few camera frames: one bad frame from Vision can't move it. A joint
+    /// counts when it was seen in most of them.
+    private static func steady(_ frames: [Pose]) -> [Joint: CGPoint] {
+        var out: [Joint: CGPoint] = [:]
+        for j in Joint.allCases {
+            let pts = frames.compactMap { $0[j] }
+            guard !pts.isEmpty, pts.count * 2 > frames.count else { continue }
+            let xs = pts.map(\.x).sorted(), ys = pts.map(\.y).sorted()
+            out[j] = CGPoint(x: xs[xs.count / 2], y: ys[ys.count / 2])
+        }
+        return out
+    }
+
+    /// How far a limb's joints moved from the statue, in body heights (across is in picture widths, so it's
+    /// stretched by the picture's shape): the furthest one, or the average for the head and body. Each joint's move
+    /// is measured against the wobble its camera shows (`limit` gives the smallest limit for it). A wrist or ankle
+    /// that jumped further than its forearm or shin could swing with the elbow or knee still is Vision losing the
+    /// hand or foot, not a move, so it's left out.
+    private func shift(_ joints: [Joint], from ref: [Joint: CGPoint], to now: [Joint: CGPoint], height h: CGFloat,
+                       average: Bool, limit: (Joint) -> CGFloat) -> CGFloat? {
+        var raw: [(joint: Joint, d: CGFloat)] = []
+        for j in joints {
+            guard let a = ref[j], let b = now[j] else { continue }
+            raw.append((j, hypot((b.x - a.x) * aspect, b.y - a.y) / h))
+        }
+        guard !raw.isEmpty else { return nil }
+        if !average, raw.count == 2, let m0 = ref[joints[0]], let e0 = ref[joints[1]] {
+            let segment = hypot((e0.x - m0.x) * aspect, e0.y - m0.y) / h
+            if raw[1].d > 2.2 * segment + raw[0].d { raw.removeLast() }
+        }
+        // Each as a share of its own limit: over 1 is a move.
+        let d = raw.map { $0.d / limit($0.joint) }
+        return average ? d.reduce(0, +) / CGFloat(d.count) : d.max()
+    }
+
+    /// A player's camera wobble for a joint, in body heights: from the frame-to-frame jitter while frozen (the
+    /// middle of the last 40 second differences; for steady noise that's 2.9 times the wobble). Nil until there are
+    /// enough frames.
+    private func wobbleOf(_ id: Int, _ j: Joint) -> CGFloat? {
+        guard let w = wobble[id]?[j], w.count >= 8 else { return nil }
+        return w.sorted()[w.count / 2] / 2.9
+    }
+
+    /// Notes a player's jitter while frozen: how far each joint's last three camera frames are from a straight line.
+    /// Standing still, that's the camera's wobble; a smooth, slow move hardly shows in it.
+    private func noteWobble(_ id: Int) {
+        guard let f = frames[id], f.count >= 3 else { return }
+        let a = f[f.count - 3], b = f[f.count - 2], c = f[f.count - 1]
+        let h = max(0.08, c.height)
+        var list = wobble[id] ?? [:]
+        for j in Joint.allCases {
+            guard let p0 = a[j], let p1 = b[j], let p2 = c[j] else { continue }
+            let jitter = hypot((p2.x - 2 * p1.x + p0.x) * aspect, p2.y - 2 * p1.y + p0.y) / h
+            var w = list[j] ?? []
+            w.append(jitter)
+            if w.count > 40 { w.removeFirst(w.count - 40) }
+            list[j] = w
+        }
+        wobble[id] = list
+    }
+
+    /// The parts of the body that moved off the statue, and the joints to light up red for them. A part moves when it
+    /// goes further than its limit for the stage, or three and a half times its camera wobble if that's more (up to two
+    /// and a half times the limit).
+    private func movedParts(_ id: Int, _ ref: [Joint: CGPoint], _ now: [Joint: CGPoint], height h: CGFloat) -> [CGPoint] {
+        var moved: [CGPoint] = []
+        for part in Self.stillParts where !(upper && part.legs) {
+            let base = part.limit * strictness
+            let limit: (Joint) -> CGFloat = { j in min(2.5 * part.limit, max(base, 3.5 * (self.wobbleOf(id, j) ?? 0))) }
+            guard var d = shift(part.joints, from: ref, to: now, height: h, average: part.average, limit: limit) else { continue }
+            // Compared with the other arm or leg too: Vision swapping left and right for a moment isn't a move.
+            if !part.mirror.isEmpty {
+                let other = Dictionary(uniqueKeysWithValues: zip(part.joints, part.mirror).compactMap { a, b in ref[b].map { (a, $0) } })
+                if let swapped = shift(part.joints, from: other, to: now, height: h, average: false, limit: limit) { d = min(d, swapped) }
+            }
+            if d > 1 { moved += part.joints.compactMap { now[$0] } }
+        }
+        return moved
+    }
+
+    /// Frozen: a player is caught when any part of their body moves off the statue they made once the grace was
+    /// over (a few centimetres: see `stillParts`), for three camera frames in a row, so a real move and not a
+    /// flicker. Each catch takes a point for every watcher looking (about twice a second at most) and the freeze's
+    /// statue points; then the player must hold still from where they are now.
+    private func checkStill(_ id: Int, t: Double, watching: Int) {
+        guard let recent = frames[id], recent.count >= 3 else { return }
+        let now = Self.steady(recent)
         guard let ref = still[id] else {
-            still[id] = pose
+            still[id] = (points: now, height: max(0.08, recent[recent.count - 1].height))
             return
         }
-        guard t - (lastCaught[id] ?? -10) >= 0.8 else { return }
-        let (m, movers) = Self.travel(ref, pose)
-        guard m > freezeLimit else { return }
+        checked[id, default: 0] += 1
+        guard t - (lastCaught[id] ?? -10) >= 0.5 else { return }
+        let moved = movedParts(id, ref.points, now, height: ref.height)
+        guard !moved.isEmpty else {
+            over[id] = 0
+            return
+        }
+        over[id, default: 0] += 1
+        guard (over[id] ?? 0) >= 3 else { return }
+        over[id] = 0
         lastCaught[id] = t
-        still[id] = pose
+        still[id] = (points: now, height: ref.height)
+        caughtNow.insert(id)
         caughtTimes[id, default: 0] += 1
         let have = points[id] ?? 0
-        let lost = min(have, watching)
+        let lost = min(have, Points(watching))
         points[id] = have - lost
         caughtLost[id, default: 0] += lost
-        if t >= finalStart { finalMovers[id] = movers.isEmpty ? Array(pose.points.values) : movers }
+        if t >= finalStart { finalMovers[id] = moved }
         pops.append((id: id, text: "−\(watching)", good: false, at: t))
         SoundFX.shared.minus()
+    }
+
+    /// A freeze is over: everyone who held still all through it (and was seen doing it) gets its statue points.
+    private func awardStatues(t: Double) {
+        let k = freezes - 1
+        guard k >= 0, k < shares.count - 1 else { return }
+        var any = false
+        for (id, n) in checked where n >= 3 && !caughtNow.contains(id) {
+            statueWon[id, default: 0] += shares[k]
+            statuesHeld[id, default: 0] += 1
+            points[id] = (points[id] ?? 0) + shares[k]
+            pops.append((id: id, text: "\(shares[k].signed) Statue!", good: true, at: t))
+            any = true
+        }
+        if any { SoundFX.shared.plus(2) }
     }
 
     func items(phase: RoundPhase, progress: Double) -> [DrawItem] {
@@ -1023,6 +1221,7 @@ final class StatueTagMode: GameMode {
     func judge(poses: [Int: Pose], outlines: [Int: [CGPoint]], players: [Player], settings: GameSettings) -> [Int: RoundResult] {
         var out: [Int: RoundResult] = [:]
         let looker = watchers.first ?? .tiger
+        let looks = max(0, shares.count - 1), last = shares.last ?? 0
         for p in players {
             guard seen.contains(p.id) else {
                 out[p.id] = RoundResult.notSeen
@@ -1031,14 +1230,13 @@ final class StatueTagMode: GameMode {
             var r = RoundResult()
             r.streakEligible = true
             var total = points[p.id] ?? 0
-            let danced = moves[p.id] ?? 0, times = caughtTimes[p.id] ?? 0
+            let danced = moves[p.id] ?? 0, times = caughtTimes[p.id] ?? 0, held = statuesHeld[p.id] ?? 0
             r.lines = [ScoreLine(danced == 0 ? "No dance moves" : "Danced " + Judge.count(danced, "1 move", "moves"),
-                                 danceWon[p.id] ?? 0, symbol: "music.note")]
-            if times > 0 {
-                r.lines.append(ScoreLine("Moved while a watcher looked" + (times > 1 ? " (\(times) times)" : ""),
-                                         -(caughtLost[p.id] ?? 0), art: looker.front))
-            }
-            // From stage 7: the statue pose at the snap, +2 (inside the 10) or -2.
+                                 danceWon[p.id] ?? 0, symbol: "music.note"),
+                       ScoreLine("Stood still at \(held) of \(looks) freeze\(looks == 1 ? "" : "s")", statueWon[p.id] ?? 0,
+                                 symbol: "figure.stand")]
+            // The last freeze, up to the snap: still all through it, and from stage 7 in the statue pose.
+            let stillAtSnap = !caughtNow.contains(p.id) && (checked[p.id] ?? 0) >= 3
             var poseOK = true
             if let target = statuePose {
                 var score: CGFloat = 0
@@ -1046,15 +1244,25 @@ final class StatueTagMode: GameMode {
                     score = s.score
                 }
                 poseOK = score >= 0.65
-                let change = poseOK ? min(2, 10 - total) : -min(2, total)
-                total += change
-                r.lines.append(ScoreLine(poseOK ? "Froze as a \(target.name)" : "Not the \(target.name) pose", change, symbol: "figure.stand"))
+            }
+            let finalOK = stillAtSnap && poseOK
+            if finalOK { total += last }
+            let word: String
+            if let target = statuePose {
+                word = !poseOK ? "Not the \(target.name) pose at the snap" : (finalOK ? "Froze as a \(target.name) at the snap" : "Moved before the snap")
+            } else {
+                word = finalOK ? "Still at the snap" : "Moved before the snap"
+            }
+            r.lines.append(ScoreLine(word, finalOK ? last : 0, symbol: "camera.fill"))
+            if times > 0 {
+                r.lines.append(ScoreLine("Moved while a watcher looked" + (times > 1 ? " (\(times) times)" : ""),
+                                         -(caughtLost[p.id] ?? 0), art: looker.front))
             }
             r.delta = total
-            r.clean = times == 0 && danced >= 3 && poseOK
+            r.clean = times == 0 && held == looks && finalOK
             r.hitPoints = finalMovers[p.id] ?? []
             if times == 0, let pose = poses[p.id] { r.goodPoints = Array(pose.points.values) }
-            r.note = times > 0 ? "Caught moving!" : (danced >= 6 ? "Dance machine!" : "Perfect statue!")
+            r.note = times > 0 ? "Caught moving!" : (r.clean ? (total >= 9 ? "Perfect statue!" : "Statue star!") : "Keep still!")
             out[p.id] = r
         }
         return out
@@ -1202,9 +1410,9 @@ final class FunnyFacesMode: GameMode {
                 r.note = ["Nailed it!", "So silly!", "Perfect copy!"].randomElement()!
                 r.lines = [ScoreLine("Made the face: \(goal.title.replacingOccurrences(of: "!", with: ""))", 10, symbol: "face.smiling.inverse")]
             } else {
-                // Close counts a little: up to 5.
+                // Close counts a little: up to 5, to a tenth.
                 let close = goal.closeness(f)
-                r.delta = min(5, Int((close * 6).rounded(.down)))
+                r.delta = min(5, Points(Double(close) * 6))
                 r.note = r.delta >= 3 ? "Almost!" : "Nice try!"
                 r.lines = [ScoreLine(r.delta > 0 ? "Nearly the face" : "Not the face", r.delta, symbol: "face.dashed")]
             }

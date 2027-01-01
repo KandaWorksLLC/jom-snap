@@ -245,13 +245,13 @@ final class TugOfWarMode: GameMode {
 
     private var winner: Int { abs(rope) < 0.06 ? 0 : (rope < 0 ? -1 : 1) }
 
-    var tally: [Int: Int] { members.mapValues { Self.timing($0) } }
+    var tally: [Int: Points] { members.mapValues { Self.timing($0) } }
 
-    /// Up to 6 points for the share of calls done on time. Shown live as it grows.
-    private static func timing(_ m: Member) -> Int { m.chances == 0 ? 0 : Int((6 * m.earned / Double(max(8, m.chances))).rounded()) }
+    /// Up to 6 points for the share of calls done on time, to a tenth. Shown live as it grows.
+    private static func timing(_ m: Member) -> Points { m.chances == 0 ? 0 : Points(6 * m.earned / Double(max(8, m.chances))) }
 
     /// The same at the end, out of the calls the camera saw.
-    private static func finalTiming(_ m: Member) -> Int { m.chances == 0 ? 0 : Int((6 * m.earned / Double(m.chances)).rounded()) }
+    private static func finalTiming(_ m: Member) -> Points { m.chances == 0 ? 0 : Points(6 * m.earned / Double(m.chances)) }
 
     func items(phase: RoundPhase, progress: Double) -> [DrawItem] {
         let next = phase == .live ? beats.first { !$0.done } : nil
@@ -291,7 +291,7 @@ final class TugOfWarMode: GameMode {
             r.streakEligible = true
             let timing = Self.finalTiming(m)
             r.lines = [ScoreLine("Pulled on the beat", timing, symbol: "metronome.fill")]
-            let team = winner == 0 ? 1 : (winner == m.side ? 2 : 0)
+            let team: Points = winner == 0 ? 1 : (winner == m.side ? 2 : 0)
             r.lines.append(ScoreLine(winner == 0 ? "The rope is tied" : (team == 2 ? "Your team won the rope" : "The other team won the rope"),
                                      team, symbol: "flag.fill"))
             var strong = false
@@ -301,7 +301,7 @@ final class TugOfWarMode: GameMode {
                 if strong { r.goodPoints = hands }
             }
             r.lines.append(ScoreLine(strong ? "Dug in low at the snap" : "Stood up at the snap", strong ? 2 : 0, symbol: "figure.strengthtraining.functional"))
-            r.delta = timing + team + (strong ? 2 : 0)
+            r.delta = timing + team + (strong ? 2 : 0 as Points)
             r.clean = timing >= 5
             r.note = team == 2 ? "Winners!" : (winner == 0 ? "So close!" : (timing >= 5 ? "Great pulling!" : "Good try!"))
             out[p.id] = r
@@ -354,7 +354,7 @@ struct TugTeams {
     }
 }
 
-/// A team at the top of the screen: its color, its buddies and their points together.
+/// A team at the top of the screen: its color, its buddies and their average score.
 struct TugTeamPill: View {
     let team: TugTeams.Team
     let name: String
@@ -367,7 +367,8 @@ struct TugTeamPill: View {
             if !trailing { buddies }
             Text(name).font(Theme.font(32 * scale, .black)).padding(.horizontal, 8 * scale)
             if team.rival == nil {
-                Text("\(team.players.reduce(0) { $0 + $1.score })")
+                // The team's players' scores on average, out of 10 like every score.
+                Text(Points.average(team.players.map(\.score).sum, over: team.players.count).text)
                     .font(Theme.font(28 * scale, .black)).foregroundStyle(Theme.ink)
                     .contentTransition(.numericText())
                     .padding(.horizontal, 14 * scale)

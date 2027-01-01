@@ -553,19 +553,34 @@ enum Gestures {
         }
     }
 
-    /// Where the main player's pointing hand really is (camera coordinates), or nil if it isn't up.
-    /// The right hand, or the left one if the right can't be seen. The point sits a little past the wrist,
-    /// toward the fingers. The forearm has to be raised (wrist above the elbow), so a hand resting at
-    /// someone's side never picks anything by accident.
-    static func pointingHand(_ p: Pose, mirrored: Bool) -> CGPoint? {
-        // A mirrored picture swaps which side Vision calls right and left.
-        let right: (Joint, Joint) = mirrored ? (.leftWrist, .leftElbow) : (.rightWrist, .rightElbow)
-        let left: (Joint, Joint) = mirrored ? (.rightWrist, .rightElbow) : (.leftWrist, .leftElbow)
-        // The left hand only takes over when the right one isn't seen at all.
-        let (w, e) = p[right.0] != nil ? right : left
-        guard let wrist = p[w] else { return nil }
-        guard let elbow = p[e] else { return wrist }
-        guard wrist.y < elbow.y + p.height * 0.02 else { return nil }
-        return CGPoint(x: wrist.x + (wrist.x - elbow.x) * 0.3, y: wrist.y + (wrist.y - elbow.y) * 0.3)
+    /// One of the main player's hands, by their own side.
+    enum Hand {
+        case right, left
+        var other: Hand { self == .right ? .left : .right }
+    }
+
+    /// Vision's names for a hand's wrist, elbow and shoulder. A mirrored picture swaps which side Vision calls right
+    /// and left.
+    static func joints(_ hand: Hand, mirrored: Bool) -> (wrist: Joint, elbow: Joint, shoulder: Joint) {
+        (hand == .right) != mirrored ? (.rightWrist, .rightElbow, .rightShoulder) : (.leftWrist, .leftElbow, .leftShoulder)
+    }
+
+    /// Where a hand points (camera coordinates: a little past the wrist, toward the fingers) and where its wrist is,
+    /// or nil while the hand is down. To start pointing the forearm has to be raised (wrist above the elbow), so a
+    /// hand resting at someone's side never picks anything by accident. A hand that is already pointing (`keep`)
+    /// may dip lower: reaching across the body to the far tiles holds the forearm level, and the pointer used to
+    /// drop out there (Kelvin, 2027-01-01: "My right hand trying to select the left menu item is always losing
+    /// track"). Either way the wrist has to stay above the belly.
+    static func hand(_ p: Pose, _ hand: Hand, mirrored: Bool, keep: Bool) -> (point: CGPoint, wrist: CGPoint)? {
+        let j = joints(hand, mirrored: mirrored)
+        guard let wrist = p[j.wrist] else { return nil }
+        if let s = p.shoulderMid, wrist.y > s.y + p.height * 0.22 { return nil }
+        guard let elbow = p[j.elbow] else {
+            // No elbow seen: the wrist counts while it is well above the hips.
+            if let hip = p.hipMid, wrist.y > hip.y - p.height * 0.08 { return nil }
+            return (wrist, wrist)
+        }
+        guard wrist.y < elbow.y + p.height * (keep ? 0.1 : 0.02) else { return nil }
+        return (CGPoint(x: wrist.x + (wrist.x - elbow.x) * 0.3, y: wrist.y + (wrist.y - elbow.y) * 0.3), wrist)
     }
 }

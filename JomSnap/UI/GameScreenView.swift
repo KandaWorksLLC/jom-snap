@@ -237,7 +237,7 @@ struct GameCanvas: View {
                             layer.opacity = 0.35
                             SceneDrawer.drawSkeleton(b.pose, color: .white, lineWidth: b.width * 0.7, in: &layer, size: sz)
                         }
-                        SceneDrawer.drawOutline(b.outline, color: b.color, lineWidth: max(4, sz.height / 120), in: &ctx, size: sz)
+                        SceneDrawer.drawOutline(b.outline, color: b.color, lineWidth: SceneDrawer.outlineWidth(sz), in: &ctx, size: sz)
                     }
                     SceneDrawer.drawGlows(b.good, color: Theme.green, radius: 9, in: &ctx, size: sz)
                     SceneDrawer.drawGlows(b.hit, color: Theme.red, radius: 15, in: &ctx, size: sz)
@@ -360,7 +360,7 @@ struct GameCanvas: View {
             ForEach(engine.players) { p in
                 HStack(spacing: 9 * scale) {
                     BuddyView(slot: p.slot, size: 48 * scale, border: false)
-                    Text("\(p.score)").font(Theme.font(33 * scale, .black)).foregroundStyle(Theme.ink)
+                    Text(p.score.text).font(Theme.font(33 * scale, .black)).foregroundStyle(Theme.ink)
                         .contentTransition(.numericText())
                         .animation(Theme.bounce, value: p.score)
                 }
@@ -434,7 +434,7 @@ struct SnapshotCard: View {
                         if line.isEmpty {
                             SceneDrawer.drawSkeleton(pose, color: color, lineWidth: max(1.5, sz.height / 240), in: &ctx, size: sz)
                         }
-                        SceneDrawer.drawOutline(line, color: color, lineWidth: max(2, sz.height / 120), in: &ctx, size: sz)
+                        SceneDrawer.drawOutline(line, color: color, lineWidth: SceneDrawer.outlineWidth(sz), in: &ctx, size: sz)
                         if let r = snapshot.results[id] {
                             SceneDrawer.drawGlows(r.goodPoints, color: Theme.green, radius: sz.height / 80, in: &ctx, size: sz)
                             SceneDrawer.drawGlows(r.hitPoints, color: Theme.red, radius: sz.height / 48, in: &ctx, size: sz)
@@ -458,14 +458,14 @@ struct SnapshotCard: View {
     }
 }
 
-/// Points popping up at a player: on their color when they gained, red when they lost.
+/// A round's points (out of 10) popping up at a player, on their color.
 struct PointsPop: View {
-    let points: Int
+    let points: Points
     let slot: Int
     let size: CGFloat
 
     var body: some View {
-        Text(ScoreboardOverlay.signed(points))
+        Text(points.text)
             .font(Theme.font(size, .black))
             .foregroundStyle(points < 0 ? Color.white : PlayerPalette.text(slot))
             .padding(.horizontal, size * 0.42)
@@ -548,7 +548,7 @@ struct PlayerTagsLayer: View {
     }
 
     /// Round points so far, in games that score as they go (Statue Tag's dance points).
-    private func tally(_ p: Player) -> Int? {
+    private func tally(_ p: Player) -> Points? {
         guard engine.phase == .telegraph || engine.phase == .live else { return nil }
         return engine.mode.tally[p.id]
     }
@@ -574,7 +574,7 @@ struct PlayerTagsLayer: View {
 struct PlayerTag: View {
     let player: Player
     /// Round points so far, beside the name, in games that score as they go.
-    var tally: Int? = nil
+    var tally: Points? = nil
     let scale: CGFloat
 
     var body: some View {
@@ -584,7 +584,7 @@ struct PlayerTag: View {
                 .font(Theme.font(24 * scale, .black))
                 .lineLimit(1)
             if let tally {
-                Text("\(tally)")
+                Text(tally.text)
                     .font(Theme.font(24 * scale, .black))
                     .foregroundStyle(Theme.ink)
                     .contentTransition(.numericText())

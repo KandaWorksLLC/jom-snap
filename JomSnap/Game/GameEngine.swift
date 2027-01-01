@@ -572,7 +572,8 @@ final class GameEngine: ObservableObject {
 
         // The main player's hand on "Let's play!" locks the players.
         guard let c = updatePointer(now) else { return }
-        let onGo = !team.isEmpty && IdentifyLayout.goRect(portrait: portraitLayout).contains(c)
+        let go = IdentifyLayout.goRect(portrait: portraitLayout)
+        let onGo = !team.isEmpty && held(go.contains(c) ? 0 : nil, at: c) { _ in go } != nil
         if hoverPicked(tile: onGo ? 0 : nil, arrow: nil, now: now) { lockPlayers() }
     }
 
@@ -1257,6 +1258,15 @@ final class GameEngine: ObservableObject {
     private var menuHoverStart: Double = 0
     private var ownerActiveAt: Double = 0
     private var smoothCursor: CGPoint?
+    /// The hand that is pointing and where its wrist just was, so the same hand carries on (see `pointingHand`).
+    private var pointerHand: Gestures.Hand?
+    private var pointerWrist: CGPoint?
+    /// When the pointer left the choice being held, for `hoverSlack`.
+    private var offChoiceSince: Double?
+    /// How long the pointer may be lost (a wrist Vision misses for a moment) before it goes and its hold starts over.
+    static let pointerCoast = 0.8
+    /// How long the pointer may slip off the choice being held (a shaky hand, one bad frame) without starting over.
+    static let hoverSlack = 0.3
     /// Set when a screen with hand-picked tiles opens: the hand has to come off the tiles once before it can
     /// pick anything. "Let's play!" and the results screen's "Pick a game" sit where the middle game tile
     /// appears next, so a hand still held there would otherwise go on to pick that game.
@@ -1281,6 +1291,9 @@ final class GameEngine: ObservableObject {
         menuArrow = nil
         menuHoverProgress = 0
         smoothCursor = nil
+        pointerHand = nil
+        pointerWrist = nil
+        offChoiceSince = nil
     }
 
     func openStages(_ kind: ModeKind) {
@@ -1364,10 +1377,16 @@ final class GameEngine: ObservableObject {
             return
         }
         guard let c = updatePointer(now) else { return }
-        let portrait = portraitLayout
-        let idx = MenuLayout.tileIndex(at: c, count: menuCount, portrait: portrait)
+        let portrait = portraitLayout, count = menuCount
+        var idx = held(MenuLayout.tileIndex(at: c, count: count, portrait: portrait), at: c) {
+            MenuLayout.rect($0, count: count, portrait: portrait)
+        }
         var arrow: Int?
-        if idx == nil {
+        // The arrow being held stays held near its edge too.
+        if let a = menuArrow, MenuLayout.arrowRect(a, portrait: portrait).insetBy(dx: -0.03, dy: -0.04).contains(c) {
+            idx = nil
+            arrow = a
+        } else if idx == nil {
             if MenuLayout.arrowRect(-1, portrait: portrait).contains(c) { arrow = -1 }
             else if menuHasPages && MenuLayout.arrowRect(1, portrait: portrait).contains(c) { arrow = 1 }
         }
@@ -1375,12 +1394,12 @@ final class GameEngine: ObservableObject {
         if let idx { pickTile(idx) } else if let arrow { turnPage(arrow) }
     }
 
-    /// Moves the pointer to the main player's hand: their right hand, or the left one if the right can't be seen.
-    /// Nil when there's no main player or hand to follow.
+    /// Moves the pointer to the main player's pointing hand (see `pointingHand`). Nil when there's no main player
+    /// or hand to follow. A hand lost for a moment (Vision often misses a wrist in front of the body) leaves the
+    /// pointer where it was and its hold going; only a gap longer than `pointerCoast` drops it.
     private func updatePointer(_ now: Double) -> CGPoint? {
-        guard let host = mainPlayer, let pose = host.pose,
-              let hand = Gestures.pointingHand(pose, mirrored: settings.mirrorView) else {
-            if now - ownerActiveAt > 0.4 {
+        guard let host = mainPlayer, let pose = host.pose, let got = pointingHand(pose) else {
+            if now - ownerActiveAt > Self.pointerCoast {
                 resetPointer()
                 // A lowered hand counts as taking it off the tiles.
                 pointerNeedsRelease = false
@@ -1389,12 +1408,48 @@ final class GameEngine: ObservableObject {
         }
         ownerActiveAt = now
         if menuOwner != host.id { menuOwner = host.id }
-        let target = reachPoint(hand, pose)
+        let target = reachPoint(got.point, pose, hand: got.hand)
         let prev = smoothCursor ?? target
-        let c = CGPoint(x: prev.x + (target.x - prev.x) * 0.35, y: prev.y + (target.y - prev.y) * 0.35)
+        // Steady while the hand is nearly still (Vision's wobble), quick when it really moves.
+        let k = min(0.6, max(0.2, hypot(target.x - prev.x, target.y - prev.y) * 8))
+        let c = CGPoint(x: prev.x + (target.x - prev.x) * k, y: prev.y + (target.y - prev.y) * k)
         smoothCursor = c
         menuCursor = c
         return c
+    }
+
+    /// The main player's pointing hand (camera coordinates) and which hand it is. The hand already pointing carries
+    /// on while it stays up; otherwise whichever hand is raised, the right one first, so the left hand can pick the
+    /// tiles on the left. Vision sometimes swaps the two wrists when one crosses in front of the body, so the wrist
+    /// nearest where the pointing one just was counts as the same hand, whatever Vision calls it.
+    private func pointingHand(_ pose: Pose) -> (point: CGPoint, hand: Gestures.Hand)? {
+        let m = settings.mirrorView
+        if let hand = pointerHand, let last = pointerWrist {
+            let near = [hand, hand.other]
+                .compactMap { Gestures.hand(pose, $0, mirrored: m, keep: true) }
+                .min { hypot($0.wrist.x - last.x, $0.wrist.y - last.y) < hypot($1.wrist.x - last.x, $1.wrist.y - last.y) }
+            if let near, hypot(near.wrist.x - last.x, near.wrist.y - last.y) < pose.height * 0.15 {
+                pointerWrist = near.wrist
+                return (near.point, hand)
+            }
+        }
+        for hand in [Gestures.Hand.right, .left] {
+            if let got = Gestures.hand(pose, hand, mirrored: m, keep: false) {
+                pointerHand = hand
+                pointerWrist = got.wrist
+                return (got.point, hand)
+            }
+        }
+        pointerHand = nil
+        pointerWrist = nil
+        return nil
+    }
+
+    /// The choice under the pointer, or the one being held while the pointer stays within a small margin of it: a
+    /// shaky hand on a tile's edge no longer starts the hold over.
+    private func held(_ hit: Int?, at c: CGPoint, rect: (Int) -> CGRect) -> Int? {
+        if let h = menuHover, rect(h).insetBy(dx: -0.03, dy: -0.04).contains(c) { return h }
+        return hit
     }
 
     /// Hover timing for the staging and results screens: true once the hand has stayed on the same tile or
@@ -1408,10 +1463,17 @@ final class GameEngine: ObservableObject {
             return false
         }
         if idx != menuHover || arrow != menuArrow {
+            // A moment off the choice being held keeps its hold going.
+            if menuHover != nil || menuArrow != nil {
+                let since = offChoiceSince ?? now
+                offChoiceSince = since
+                if now - since < Self.hoverSlack { return false }
+            }
             menuHover = idx
             menuArrow = arrow
             menuHoverStart = now
         }
+        offChoiceSince = nil
         let onSomething = idx != nil || arrow != nil
         let progress = onSomething ? min(1, (now - menuHoverStart) / pickHold) : 0
         if progress != menuHoverProgress { menuHoverProgress = progress }
@@ -1445,9 +1507,11 @@ final class GameEngine: ObservableObject {
         }
         // A short wait first, so arms raised in celebration don't pick anything while the winner is announced.
         guard elapsed > 2.5 else { return }
-        let choices = resultsChoices
+        let choices = resultsChoices, portrait = portraitLayout
         guard let c = updatePointer(now) else { return }
-        let idx = ResultsLayout.tileIndex(at: c, count: choices.count, portrait: portraitLayout)
+        let idx = held(ResultsLayout.tileIndex(at: c, count: choices.count, portrait: portrait), at: c) {
+            ResultsLayout.rect($0, count: choices.count, portrait: portrait)
+        }
         guard hoverPicked(tile: idx, arrow: nil, now: now), let idx, idx < choices.count else { return }
         chooseAfterResults(choices[idx])
     }
@@ -1464,18 +1528,30 @@ final class GameEngine: ObservableObject {
         }
     }
 
-    /// Where a hand points on the screen: the space a person can comfortably reach, from a little above the head down
-    /// to the belly, stands for the whole screen. So the big buttons along the bottom are easy to reach from anywhere
-    /// in the room, for small children too, and nobody has to bend down or walk.
-    private func reachPoint(_ hand: CGPoint, _ pose: Pose) -> CGPoint {
+    /// The comfortable reach that stands for the whole screen, in body heights: `reachWidth` wide, its middle
+    /// `reachSide` to the pointing arm's side of the shoulders' middle, from `reachTop` above the shoulders down
+    /// `reachHeight`. Everything to pick sits in the bottom half of the screen, so that is about shoulder height;
+    /// and the left edge is only just past the body's middle for the right hand (Kelvin, 2027-01-01: reaching
+    /// across the body to the left tiles kept losing the hand).
+    static let reachWidth: CGFloat = 0.6, reachSide: CGFloat = 0.15, reachTop: CGFloat = 0.35, reachHeight: CGFloat = 0.5
+
+    /// Where a hand points on the screen: the space a person can comfortably reach, from above the head down to the
+    /// chest, stands for the whole screen. So the big buttons along the bottom are easy to reach from anywhere in the
+    /// room, for small children too, and nobody has to bend down or walk.
+    private func reachPoint(_ hand: CGPoint, _ pose: Pose, hand arm: Gestures.Hand) -> CGPoint {
         guard let s = pose.shoulderMid else { return screenPoint(hand) }
         let h = max(0.12, pose.height), a = max(0.2, frameAspect)
-        // The space sits a little to the side of the arm that points, so reaching across the body is never needed.
-        func far(_ j: Joint) -> CGFloat { pose[j].map { hypot($0.x - hand.x, $0.y - hand.y) } ?? 9 }
-        let shoulder = pose[far(.leftWrist) < far(.rightWrist) ? .leftShoulder : .rightShoulder]
-        let side: CGFloat = (shoulder?.x ?? s.x) < s.x ? -1 : 1
-        let x = 0.5 + ((hand.x - s.x) * a / h - side * 0.1) / 0.6
-        let y = (hand.y - (s.y - 0.3 * h)) / (0.5 * h)
+        // The space sits to the side of the arm that points. Which side that is in the picture: from the shoulder,
+        // or from the mirroring when the shoulder isn't seen.
+        let mirrored = settings.mirrorView
+        let side: CGFloat
+        if let shoulder = pose[Gestures.joints(arm, mirrored: mirrored).shoulder], abs(shoulder.x - s.x) > 0.005 {
+            side = shoulder.x < s.x ? -1 : 1
+        } else {
+            side = (arm == .right) == mirrored ? 1 : -1
+        }
+        let x = 0.5 + ((hand.x - s.x) * a / h - side * Self.reachSide) / Self.reachWidth
+        let y = (hand.y - (s.y - Self.reachTop * h)) / (Self.reachHeight * h)
         return CGPoint(x: min(0.98, max(0.02, x)), y: min(0.97, max(0.03, y)))
     }
 
@@ -1549,11 +1625,7 @@ final class GameEngine: ObservableObject {
         // stage picked starts at its first one.
         if party { stage = GameStage(kind: lastKind, index: partyStage(lastKind)) }
         else if stage.kind != lastKind { stage = GameStage(kind: lastKind, index: 0) }
-        for i in players.indices {
-            players[i].score = 0
-            players[i].lastDelta = 0
-            players[i].cleanStreak = 0
-        }
+        for i in players.indices { players[i].clearScore() }
         snapshot = nil
         round = 0
         totalRounds = settings.roundsPerMatch
@@ -1647,10 +1719,13 @@ final class GameEngine: ObservableObject {
         var anyHit = false
         for i in players.indices {
             let id = players[i].id
+            // Every player's score is the average of the match's rounds, so a round someone missed counts as 0.
+            players[i].roundsScored += 1
             guard var r = results[id] else { players[i].lastDelta = 0; continue }
-            // Every game scores a round from 0 to 10 (Kelvin, 2026-12-11: "Review all point systems and make
-            // sure they make sense"). Three clean rounds in a row add a +5 "On fire" bonus.
-            let raw = r.lines.reduce(0) { $0 + $1.points }
+            // Every game scores a round from 0 to 10, with one decimal (Kelvin, 2026-12-11: "Review all point systems
+            // and make sure they make sense"; 2027-01-01: "make perfect score 10 in all game modes and introduce
+            // decimals"). A player's score for the game is the average of their rounds, so a perfect game is 10 too.
+            let raw = r.lines.map(\.points).sum
             r.delta = Judge.capped(r.delta)
             // The points screen's lines add up to the round's points: a line for the 0-to-10 limit when it
             // kicks in, and the note as the one line of a game that gave none.
@@ -1661,14 +1736,12 @@ final class GameEngine: ObservableObject {
             } else if raw < r.delta {
                 r.lines.append(ScoreLine("A round never goes below 0", r.delta - raw, symbol: "0.circle.fill"))
             }
-            r.bonus = 0
+            // Three clean rounds in a row get a cheer (no points: the score stays out of 10).
             if r.streakEligible {
                 if r.clean {
                     players[i].cleanStreak += 1
                     if players[i].cleanStreak >= 3 {
-                        r.bonus = Self.fireBonus
                         r.note += " On fire!"
-                        r.lines.append(ScoreLine("3 clean rounds in a row", Self.fireBonus, symbol: "flame.fill"))
                         players[i].cleanStreak = 0
                     }
                 } else {
@@ -1676,8 +1749,8 @@ final class GameEngine: ObservableObject {
                     anyHit = true
                 }
             }
-            r.total = r.delta + r.bonus
-            players[i].score += r.total
+            r.total = r.delta
+            players[i].pointsSum += r.total
             players[i].lastDelta = r.total
             results[id] = r
         }
@@ -1685,7 +1758,7 @@ final class GameEngine: ObservableObject {
         let snap = Snapshot(image: image, items: items, poses: poses, results: results, title: "\(modeTitle) · Round \(round + 1)", outlines: lines, cutout: cutout, world: worldArt)
         snapshot = snap
         keep(snap)
-        for (id, r) in results where poses[id] != nil && r.total > (bestSnaps[id]?.results[id]?.total ?? Int.min) { bestSnaps[id] = snap }
+        for (id, r) in results where poses[id] != nil && (bestSnaps[id]?.results[id]?.total).map({ r.total > $0 }) ?? true { bestSnaps[id] = snap }
         enter(.reveal)
         banner = ""
         if anyHit {
@@ -1721,7 +1794,7 @@ final class GameEngine: ObservableObject {
     }
 
     private func showScoreboard() {
-        scoreboardOrder = players.sorted { ($0.score - $0.lastDelta) > ($1.score - $1.lastDelta) }.map(\.id)
+        scoreboardOrder = players.sorted { $0.scoreBefore > $1.scoreBefore }.map(\.id)
         enter(.scoreboard)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
             withAnimation(.spring(response: 0.6, dampingFraction: 0.7)) {
@@ -1729,9 +1802,6 @@ final class GameEngine: ObservableObject {
             }
         }
     }
-
-    /// Points for three clean rounds in a row.
-    static let fireBonus = 5
 
     private func nextRound() {
         round += 1
@@ -1759,11 +1829,11 @@ final class GameEngine: ObservableObject {
     /// Stars earned in the match that just ended (not in Party mode).
     @Published private(set) var lastStars: Int?
 
-    /// 3 stars when the best player averages 7 or more a round, 2 for 4 or more, otherwise 1.
+    /// 3 stars when the best player's score (the average of their rounds, out of 10) is 7 or more, 2 for 4 or more,
+    /// otherwise 1.
     private func rateMatch() -> Int {
         let best = players.map(\.score).max() ?? 0
-        let perRound = Double(best) / Double(max(1, totalRounds))
-        return perRound >= 7 ? 3 : (perRound >= 4 ? 2 : 1)
+        return best >= 7 ? 3 : (best >= 4 ? 2 : 1)
     }
 
     func stars(_ stage: GameStage) -> Int { stageStars[stage.kind]?[stage.index] ?? 0 }
@@ -2027,7 +2097,10 @@ extension GameEngine {
     private func demoResults() {
         guard someoneHere() else { return }
         startMatch(.funnyFaces)
-        for (i, score) in [14, 21, 9].enumerated() where i < players.count { players[i].score = score }
+        for (i, sum) in [Points(41.5), Points(52.5), Points(27)].enumerated() where i < players.count {
+            players[i].pointsSum = sum
+            players[i].roundsScored = 6
+        }
         // A best snap each, for the prints on the podium.
         let poses = players.indices.map { Self.demoFullPose(x: [0.5, 0.25, 0.75][$0 % 3], dance: $0 % 3, time: 0.2) }
         let picture = Self.demoPicture(CGSize(width: 1280, height: 720), poses)
@@ -2054,7 +2127,7 @@ extension GameEngine {
             for (n, x) in [0.25, 0.5, 0.75].enumerated() {
                 poses[n] = Self.demoFullPose(x: CGFloat(x), dance: (i + n) % 3, time: Double(i) * 0.7)
                 var r = RoundResult()
-                r.total = (i * 3 + n * 4) % 11
+                r.total = Points(tenths: (i * 37 + n * 43) % 101)
                 results[n] = r
             }
             let room = Self.demoPicture(CGSize(width: 1280, height: 720), poses.keys.sorted().compactMap { poses[$0] })
@@ -2101,6 +2174,9 @@ extension GameEngine {
             if ScreenshotDemo.fullBody {
                 if statue && (!frozen || i == 2) {
                     poses.append(Self.demoFullPose(x: x, dance: frozen ? 2 : i, time: time))
+                } else if statue {
+                    // Statues stand still (the freeze check catches a sway of a few centimetres).
+                    poses.append(Self.demoFullPose(x: x))
                 } else {
                     // Swaying a little, like people waiting for the snap.
                     poses.append(Self.demoFullPose(x: x + 0.015 * CGFloat(sin(time * 1.3 + Double(i) * 2))))
@@ -2294,7 +2370,7 @@ extension GameEngine {
         let body = demoPose(x: x, portrait: portrait, point: nil)
         guard let s = body.shoulderMid else { return spot }
         let h = max(0.12, body.height), a: CGFloat = portrait ? 720.0 / 1280 : 1280.0 / 720
-        return CGPoint(x: s.x + ((spot.x - 0.5) * 0.6 + 0.1) * h / a, y: s.y - 0.3 * h + spot.y * 0.5 * h)
+        return CGPoint(x: s.x + ((spot.x - 0.5) * reachWidth + reachSide) * h / a, y: s.y - reachTop * h + spot.y * reachHeight * h)
     }
 
     /// An upper-body pose in camera-picture units. With `point`, the main hand reaches to that spot.

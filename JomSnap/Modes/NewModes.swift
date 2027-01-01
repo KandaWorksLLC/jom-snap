@@ -212,11 +212,11 @@ final class SuperSaveMode: GameMode {
             let missed = mine.filter { !$0.bomb && $0.result != true }
             let touched = mine.filter { $0.bomb && $0.result == false }
             // +2 a save (5 balls a round), -2 for touching a bomb.
-            r.delta = Judge.capped(saves.count * 2 - touched.count * 2)
+            r.delta = Judge.capped(Points(saves.count * 2 - touched.count * 2))
             let ball = mine.first { !$0.bomb }?.sprite ?? "Takraw"
-            r.lines = [ScoreLine(saves.isEmpty ? "No saves" : Judge.count(saves.count, "1 save", "saves"), saves.count * 2, art: ball)]
+            r.lines = [ScoreLine(saves.isEmpty ? "No saves" : Judge.count(saves.count, "1 save", "saves"), Points(saves.count * 2), art: ball)]
             if !missed.isEmpty { r.lines.append(ScoreLine(Judge.count(missed.count, "1 ball got past you", "balls got past you"), 0, symbol: "xmark.circle.fill")) }
-            if !touched.isEmpty { r.lines.append(ScoreLine(Judge.count(touched.count, "You touched a bomb", "bombs touched"), -touched.count * 2, art: "Bomb")) }
+            if !touched.isEmpty { r.lines.append(ScoreLine(Judge.count(touched.count, "You touched a bomb", "bombs touched"), Points(-touched.count * 2), art: "Bomb")) }
             r.clean = missed.isEmpty && touched.isEmpty
             r.goodPoints = saves.compactMap(\.at)
             r.hitPoints = touched.compactMap(\.at) + missed.map(\.target)
@@ -404,11 +404,11 @@ final class PopUpPalsMode: GameMode {
             let pals = mine.filter { $0.kind == .pal }.count, golds = mine.filter { $0.kind == .gold }.count
             let spikes = mine.filter { $0.kind == .spiky }.count
             // +1 a pal, +3 the gold coin, -2 a spiky block, inside 0...10.
-            r.delta = Judge.capped(pals + 3 * golds - 2 * spikes)
+            r.delta = Judge.capped(Points(pals + 3 * golds - 2 * spikes))
             let pal = mine.first { $0.kind == .pal }?.sprite ?? pops.first { $0.kind == .pal }?.sprite
-            r.lines = [ScoreLine(pals == 0 ? "No pals bopped" : "Bopped " + Judge.count(pals, "1 pal", "pals"), pals, art: pal)]
-            if golds > 0 { r.lines.append(ScoreLine(Judge.count(golds, "Gold coin", "gold coins"), 3 * golds, art: PalLook.gold)) }
-            if spikes > 0 { r.lines.append(ScoreLine("Bopped " + Judge.count(spikes, "a spiky saw", "spiky saws"), -2 * spikes, art: PalLook.spiky)) }
+            r.lines = [ScoreLine(pals == 0 ? "No pals bopped" : "Bopped " + Judge.count(pals, "1 pal", "pals"), Points(pals), art: pal)]
+            if golds > 0 { r.lines.append(ScoreLine(Judge.count(golds, "Gold coin", "gold coins"), Points(3 * golds), art: PalLook.gold)) }
+            if spikes > 0 { r.lines.append(ScoreLine("Bopped " + Judge.count(spikes, "a spiky saw", "spiky saws"), Points(-2 * spikes), art: PalLook.spiky)) }
             r.clean = spikes == 0 && r.delta >= 6
             r.goodPoints = mine.filter { $0.kind != .spiky }.map(\.center)
             r.hitPoints = mine.filter { $0.kind == .spiky }.map(\.center)

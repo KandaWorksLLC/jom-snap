@@ -36,10 +36,14 @@ enum SceneDrawer {
             path.closeSubpath()
         }
         func line(_ w: CGFloat) -> StrokeStyle { StrokeStyle(lineWidth: w, lineCap: .round, lineJoin: .round) }
-        // White outside, the player's color inside: it reads against any wall, shirt or world.
-        ctx.stroke(path, with: .color(.white), style: line(lineWidth * 1.9))
+        // A thin white edge outside, the player's color inside: it reads against any wall, shirt or world.
+        ctx.stroke(path, with: .color(.white.opacity(0.85)), style: line(lineWidth * 1.6))
         ctx.stroke(path, with: .color(color), style: line(lineWidth))
     }
+
+    /// The body line's width: thin, a third of what it was (Kelvin, 2027-01-01: "The outline is too distracting.
+    /// Make it thinner"). About 3 points on a 1080p TV, with the white edge about 5.
+    static func outlineWidth(_ size: CGSize) -> CGFloat { max(1.5, size.height / 320) }
 
     static func drawSkeleton(_ pose: Pose, color: Color, lineWidth: CGFloat, in ctx: inout GraphicsContext, size: CGSize) {
         var path = Path()

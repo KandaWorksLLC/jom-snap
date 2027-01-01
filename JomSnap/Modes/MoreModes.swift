@@ -56,23 +56,21 @@ enum Judge {
 
     /// Points for staying clear, out of `total`, the same way in every game: a touch on the head loses them
     /// all, on the body half, and on each arm or leg 30% (Dodge & Grab, Laser Grid, Boss Battle).
-    static func dodgePoints(_ hit: Set<BodyPart>, outOf total: Int) -> Int {
+    static func dodgePoints(_ hit: Set<BodyPart>, outOf total: Points) -> Points {
         if hit.isEmpty { return total }
         if hit.contains(.head) { return 0 }
         var lost: CGFloat = 0
         if !hit.isDisjoint(with: [BodyPart.neck, .leftShoulder, .rightShoulder, .leftHip, .rightHip]) { lost += 0.5 }
         let limbs: [[BodyPart]] = [[.leftElbow, .leftWrist], [.rightElbow, .rightWrist], [.leftKnee, .leftAnkle], [.rightKnee, .rightAnkle]]
         for limb in limbs where !hit.isDisjoint(with: limb) { lost += 0.3 }
-        return Int((CGFloat(total) * (1 - min(1, lost))).rounded())
+        return total.times(1 - min(1, lost))
     }
 
-    /// A share (0...1) of `total` points, rounded.
-    static func scaled(_ share: CGFloat, outOf total: Int) -> Int {
-        Int((CGFloat(total) * clamp(share, 0, 1)).rounded())
-    }
+    /// A share (0...1) of `total` points, to a tenth.
+    static func scaled(_ share: CGFloat, outOf total: Points) -> Points { total.times(clamp(share, 0, 1)) }
 
     /// A round's points stay inside 0...10 in every game.
-    static func capped(_ v: Int) -> Int { min(10, max(0, v)) }
+    static func capped(_ v: Points) -> Points { min(Points.perfect, max(0, v)) }
 
     // MARK: Points screen lines
 
@@ -122,7 +120,7 @@ enum Judge {
 
     /// A dodge round line by line: the dodge's full points, then what each touch took off, adding up to
     /// `dodgePoints(hit, outOf: total)`. `touched` holds each body part touched and what touched it.
-    static func dodgeLines(_ touched: [BodyPart: Toucher], outOf total: Int, clean: String = "Clean dodge",
+    static func dodgeLines(_ touched: [BodyPart: Toucher], outOf total: Points, clean: String = "Clean dodge",
                            base: String = "Dodge") -> [ScoreLine] {
         let hit = Set(touched.keys)
         let lost = total - dodgePoints(hit, outOf: total)
@@ -143,7 +141,7 @@ enum Judge {
 
     /// Lines for touches that cost a share each (Hole in the Wall: each body part out of the hole), adding up
     /// to `lost`.
-    static func touchLines(_ parts: [BodyPart], lost: Int, by t: Toucher) -> [ScoreLine] {
+    static func touchLines(_ parts: [BodyPart], lost: Points, by t: Toucher) -> [ScoreLine] {
         guard lost > 0, !parts.isEmpty else { return [] }
         var areas: [Area] = []
         var counts: [CGFloat] = []
@@ -157,19 +155,19 @@ enum Judge {
         }
     }
 
-    /// Splits `total` into whole numbers in proportion to `weights` (largest remainder), adding up exactly.
-    static func spread(_ total: Int, weights: [CGFloat]) -> [Int] {
-        let sum = weights.reduce(0, +)
-        guard total > 0, sum > 0 else { return weights.map { _ in 0 } }
-        let raw = weights.map { CGFloat(total) * $0 / sum }
+    /// Splits `total` into tenths in proportion to `weights` (largest remainder), adding up exactly.
+    static func spread(_ total: Points, weights: [CGFloat]) -> [Points] {
+        let sum = weights.reduce(0, +), n = total.tenths
+        guard n > 0, sum > 0 else { return weights.map { _ in 0 } }
+        let raw = weights.map { CGFloat(n) * $0 / sum }
         var out = raw.map { Int($0.rounded(.down)) }
-        var left = total - out.reduce(0, +)
+        var left = n - out.reduce(0, +)
         let order = raw.indices.sorted { raw[$0] - CGFloat(out[$0]) > raw[$1] - CGFloat(out[$1]) }
         for i in order where left > 0 {
             out[i] += 1
             left -= 1
         }
-        return out
+        return out.map { Points(tenths: $0) }
     }
 
     /// "2 stars", "Star": a count in words for the points screen.
@@ -785,7 +783,7 @@ final class MirrorMeMode: GameMode {
 
     func judge(poses: [Int: Pose], outlines: [Int: [CGPoint]], players: [Player], settings: GameSettings) -> [Int: RoundResult] {
         var out: [Int: RoundResult] = [:]
-        var copies: [Int] = []
+        var copies: [Points] = []
         for p in players where p.id != leaderID {
             guard let pose = poses[p.id] else {
                 out[p.id] = RoundResult.notSeen
@@ -823,7 +821,7 @@ final class MirrorMeMode: GameMode {
         if let id = leaderID {
             // The leader scores the copiers' average: a pose others can copy beats a weird one.
             var r = RoundResult()
-            r.delta = copies.isEmpty ? 0 : Int((Double(copies.reduce(0, +)) / Double(copies.count)).rounded())
+            r.delta = Points.average(copies.sum, over: copies.count)
             r.lines = [ScoreLine("Leader: how well they copied you", r.delta, symbol: "person.2.fill")]
             r.goodPoints = poses[id].map { Array($0.points.values) } ?? []
             r.note = r.delta >= 6 ? "Great pose, leader!" : "Too tricky to copy!"
@@ -982,11 +980,12 @@ final class PaintSplatMode: GameMode {
             r.goodPoints = g
             r.hitPoints = w + k
             // +2 for your color, -1 for the wrong one, -2 for ink, inside 0...10.
-            r.delta = Judge.capped(g.count * 2 - w.count - k.count * 2)
+            let gained = Points(g.count * 2), wrongs = Points(w.count), inks = Points(k.count * 2)
+            r.delta = Judge.capped(gained - wrongs - inks)
             let mine = team(of: p.id)
-            if !g.isEmpty { r.lines.append(ScoreLine("Popped \(g.count) of your color", g.count * 2, art: Self.ballArt[mine % 2])) }
-            if !w.isEmpty { r.lines.append(ScoreLine("Popped \(w.count) of the other color", -w.count, art: Self.ballArt[(mine + 1) % 2])) }
-            if !k.isEmpty { r.lines.append(ScoreLine("Popped \(k.count) black ink", -k.count * 2, art: Self.inkArt)) }
+            if !g.isEmpty { r.lines.append(ScoreLine("Popped \(g.count) of your color", gained, art: Self.ballArt[mine % 2])) }
+            if !w.isEmpty { r.lines.append(ScoreLine("Popped \(w.count) of the other color", -wrongs, art: Self.ballArt[(mine + 1) % 2])) }
+            if !k.isEmpty { r.lines.append(ScoreLine("Popped \(k.count) black ink", -inks, art: Self.inkArt)) }
             r.streakEligible = poses[p.id] != nil || !(g.isEmpty && w.isEmpty && k.isEmpty)
             if g.isEmpty && w.isEmpty && k.isEmpty {
                 r.note = poses[p.id] == nil ? "Not seen" : "No splats!"
@@ -1127,7 +1126,7 @@ final class HotPotatoMode: GameMode {
             let boom = potatoes.contains { hdist(head, $0.at, aspect) <= radius * 1.1 }
             // 7 for being clear at the boom, 3 for getting out from under it each time it landed on you.
             let landed = landings[p.id] ?? 0, got = min(landed, escapes[p.id] ?? 0)
-            let escapePoints = landed == 0 ? 3 : Int((3 * Double(got) / Double(landed)).rounded())
+            let escapePoints: Points = landed == 0 ? 3 : Points(3 * Double(got) / Double(landed))
             r.delta = (boom ? 0 : 7) + escapePoints
             r.lines = [boom ? ScoreLine("Under the \(ArtName.of(look.sprite).lowercased()) at the BOOM", 0, art: look.sprite)
                             : ScoreLine("Safe at the BOOM", 7, symbol: "checkmark.shield.fill"),
@@ -1338,20 +1337,23 @@ final class RubberBandMode: GameMode {
                 if let pose = poses[p.id] { ts[k].best = max(ts[k].best, clearance(pose, ref, passes[k].level, bob: 0)) }
                 ts[k].result = ts[k].best >= 1
             }
-            // One band: cleared 8, with room to spare 10, nearly 3. Two bands: half of that each.
+            // One band: cleared 8, up to 10 with room to spare, nearly 1 to 3, all to a tenth. Two bands: half of
+            // that each.
             let single = ts.count == 1
-            var points = 0, cleared = 0
+            let share: Points = single ? 10 : 5
+            var points: Points = 0, cleared = 0
             for (k, t) in ts.enumerated() {
                 let low = passes[k].level.low
                 let move = low ? "Jumped over" : "Ducked under"
                 if t.best >= 1 {
                     cleared += 1
-                    let v = t.best >= 1.5 ? (single ? 10 : 5) : (single ? 8 : 4)
+                    let v = share.times(0.8 + 0.2 * min(1, (t.best - 1) / 0.5))
                     points += v
                     r.lines.append(ScoreLine(t.best >= 1.5 ? "\(move) with room to spare" : "\(move) the band", v, symbol: low ? "figure.jumprope" : "arrow.down.circle.fill"))
                 } else if t.best >= 0.6 {
-                    points += single ? 3 : 2
-                    r.lines.append(ScoreLine("Nearly cleared the band", single ? 3 : 2, symbol: "hand.thumbsup.fill"))
+                    let v = share.times(0.1 + 0.2 * (t.best - 0.6) / 0.4)
+                    points += v
+                    r.lines.append(ScoreLine("Nearly cleared the band", v, symbol: "hand.thumbsup.fill"))
                 } else {
                     r.lines.append(ScoreLine("The band caught you", 0, symbol: "exclamationmark.triangle.fill"))
                 }
@@ -1521,10 +1523,10 @@ final class TeamShapeMode: GameMode {
             // 6 for how full the team's shape is, 4 for covering your share of it.
             let mine = dots.indices.filter { owner[$0] == p.id }
             let personal = min(1, CGFloat(mine.count) / max(1, fairShare))
-            r.delta = Judge.capped(Int((6 * filled + 4 * personal).rounded()))
-            // The two parts, rounded so they add up to the round's points.
-            let own = min(r.delta, Int((4 * personal).rounded()))
-            r.lines = [ScoreLine("Team shape \(Int(filled * 100))% full", r.delta - own, symbol: "person.3.fill"),
+            // The two parts, each to a tenth, so they add up to the round's points.
+            let shape = Points(6).times(filled), own = Points(4).times(personal)
+            r.delta = Judge.capped(shape + own)
+            r.lines = [ScoreLine("Team shape \(Int(filled * 100))% full", shape, symbol: "person.3.fill"),
                        ScoreLine("You covered \(mine.count) \(ArtName.of(token).lowercased())\(mine.count == 1 ? "" : "s")", own, art: token)]
             r.goodPoints = mine.map { CGPoint(x: dots[$0].x + drift, y: dots[$0].y) }
             r.clean = filled >= 0.85
@@ -1670,8 +1672,8 @@ final class RhythmDodgeMode: GameMode {
             }
             r.streakEligible = true
             // +1 for every slam dodged (8 a round), +2 for dodging them all.
-            r.delta = Judge.capped(c + (m == 0 ? 2 : 0))
-            r.lines = [ScoreLine("Dodged " + Judge.count(c, "1 slam", "slams"), c, symbol: "checkmark.circle.fill")]
+            r.delta = Judge.capped(Points(c + (m == 0 ? 2 : 0)))
+            r.lines = [ScoreLine("Dodged " + Judge.count(c, "1 slam", "slams"), Points(c), symbol: "checkmark.circle.fill")]
             if m == 0 { r.lines.append(ScoreLine("Full combo", 2, symbol: "flame.fill")) }
             else { r.lines.append(ScoreLine(Judge.count(m, "A " + ArtName.of(crate).lowercased() + " got you", ArtName.of(crate).lowercased() + "s got you"), 0, art: crate)) }
             r.hitPoints = hitAt[p.id] ?? []
@@ -1850,7 +1852,7 @@ final class BossBattleMode: GameMode {
             let hits = spots.filter { $0.hitBy == p.id }
             r.goodPoints = hits.compactMap(\.hitAt)
             // Up to 3 weak spots at +2, and 4 for dodging the slam (body parts cost a share, like every dodge).
-            let punch = min(3, hits.count) * 2
+            let punch = Points(min(3, hits.count) * 2)
             let punchLine = ScoreLine(Judge.count(min(3, hits.count), "Weak spot hit", "weak spots hit"), punch, symbol: "burst.fill")
             guard let pose = poses[p.id] else {
                 r.delta = punch
