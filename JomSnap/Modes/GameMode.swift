@@ -779,6 +779,8 @@ final class StatueTagMode: GameMode {
     /// frozen player must hold, and the hips' usual height.
     private var history: [Int: [(t: Double, pose: Pose)]] = [:]
     private var frames: [Int: [Pose]] = [:]
+    /// When each player's last camera frame was taken in.
+    private var freshAt: [Int: Double] = [:]
     private var lastAward: [Int: Double] = [:]
     private var still: [Int: (points: [Joint: CGPoint], height: CGFloat)] = [:]
     private var over: [Int: Int] = [:]
@@ -842,6 +844,7 @@ final class StatueTagMode: GameMode {
         finalMovers = [:]
         history = [:]
         frames = [:]
+        freshAt = [:]
         lastAward = [:]
         still = [:]
         over = [:]
@@ -987,9 +990,12 @@ final class StatueTagMode: GameMode {
             recent.removeAll { t - $0.t > 0.6 }
             history[p.id] = recent
             // The game ticks 30 times a second; a camera frame only counts once (a hot phone's camera is slower).
+            // The very same points a tenth of a second later count again, so a body held perfectly still (the
+            // simulator's) is still checked and can earn its statue points.
             var last = frames[p.id] ?? []
-            let fresh = last.last?.points != pose.points
+            let fresh = last.last?.points != pose.points || (freshAt[p.id].map { t - $0 >= 0.1 } ?? true)
             if fresh {
+                freshAt[p.id] = t
                 last.append(pose)
                 if last.count > 5 { last.removeFirst(last.count - 5) }
                 frames[p.id] = last
@@ -1176,7 +1182,8 @@ final class StatueTagMode: GameMode {
         points[id] = have - lost
         caughtLost[id, default: 0] += lost
         if t >= finalStart { finalMovers[id] = moved }
-        pops.append((id: id, text: "−\(watching)", good: false, at: t))
+        // What it cost, like the dance and statue pops ("−1.0 Moved!"); with nothing left to lose it still says so.
+        pops.append((id: id, text: lost > 0 ? "\((-lost).signed) Moved!" : "Moved!", good: false, at: t))
         SoundFX.shared.minus()
     }
 
@@ -1198,7 +1205,8 @@ final class StatueTagMode: GameMode {
     func items(phase: RoundPhase, progress: Double) -> [DrawItem] {
         let t = clock(phase, elapsed: phase == .telegraph ? progress * telegraphDuration : progress * liveDuration)
         var out: [DrawItem] = []
-        let label = statuePose.map { "Freeze as a \($0.name)!" } ?? ""
+        // "Teapot pose!": "Freeze as a" read badly before some names ("a Airplane", "a Muscles").
+        let label = statuePose.map { "\($0.name) pose!" } ?? ""
         for w in watchers.indices {
             let f = phase == .frozen ? 1 : facing(w, t)
             // The statue pose's card shows from just before the last turn.
@@ -1233,8 +1241,8 @@ final class StatueTagMode: GameMode {
             let danced = moves[p.id] ?? 0, times = caughtTimes[p.id] ?? 0, held = statuesHeld[p.id] ?? 0
             r.lines = [ScoreLine(danced == 0 ? "No dance moves" : "Danced " + Judge.count(danced, "1 move", "moves"),
                                  danceWon[p.id] ?? 0, symbol: "music.note"),
-                       ScoreLine("Stood still at \(held) of \(looks) freeze\(looks == 1 ? "" : "s")", statueWon[p.id] ?? 0,
-                                 symbol: "figure.stand")]
+                       // Short lines: a card with four of them has no room to wrap.
+                       ScoreLine("Statues: \(held) of \(looks)", statueWon[p.id] ?? 0, symbol: "figure.stand")]
             // The last freeze, up to the snap: still all through it, and from stage 7 in the statue pose.
             let stillAtSnap = !caughtNow.contains(p.id) && (checked[p.id] ?? 0) >= 3
             var poseOK = true
@@ -1249,14 +1257,14 @@ final class StatueTagMode: GameMode {
             if finalOK { total += last }
             let word: String
             if let target = statuePose {
-                word = !poseOK ? "Not the \(target.name) pose at the snap" : (finalOK ? "Froze as a \(target.name) at the snap" : "Moved before the snap")
+                word = !poseOK ? "Not the \(target.name) pose" : (finalOK ? "\(target.name) pose at the snap" : "Moved at the snap")
             } else {
-                word = finalOK ? "Still at the snap" : "Moved before the snap"
+                word = finalOK ? "Still at the snap" : "Moved at the snap"
             }
             r.lines.append(ScoreLine(word, finalOK ? last : 0, symbol: "camera.fill"))
             if times > 0 {
-                r.lines.append(ScoreLine("Moved while a watcher looked" + (times > 1 ? " (\(times) times)" : ""),
-                                         -(caughtLost[p.id] ?? 0), art: looker.front))
+                r.lines.append(ScoreLine("Caught moving" + (times > 1 ? " ×\(times)" : ""), -(caughtLost[p.id] ?? 0),
+                                         art: looker.front))
             }
             r.delta = total
             r.clean = times == 0 && held == looks && finalOK

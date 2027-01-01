@@ -161,6 +161,7 @@ struct ScoreboardOverlay: View {
                 VStack(spacing: 26 * scale) {
                     print(width: size.width * 0.7, height: size.height - 250 * scale)
                     HStack(alignment: .top, spacing: 16 * scale) { ForEach(order) { card($0) } }
+                        .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: CGFloat(max(2, order.count)) * 400 * scale)
                 }
                 .padding(.horizontal, 30 * scale)
@@ -198,38 +199,52 @@ struct ScoreboardOverlay: View {
 
     private func card(_ p: Player) -> some View {
         let lines = Array((engine.snapshot?.results[p.id]?.lines ?? []).prefix(4))
-        return HStack(alignment: .top, spacing: 12 * scale) {
-            BuddyView(slot: p.slot, size: 58 * scale, border: false)
-            VStack(alignment: .leading, spacing: 3 * scale) {
-                Text(p.name).font(Theme.font(25 * scale, .black)).foregroundStyle(Theme.ink)
-                    .lineLimit(1).minimumScaleFactor(0.6)
-                ForEach(Array(lines.enumerated()), id: \.offset) { k, line in
-                    // The lines pop in one after another.
-                    let shown = engine.elapsed > 0.25 + 0.15 * Double(k)
-                    row(line, wraps: lines.count <= 2)
-                        .opacity(shown ? 1 : 0)
-                        .animation(Theme.bounce, value: shown)
+        return VStack(alignment: .leading, spacing: 6 * scale) {
+            HStack(alignment: .top, spacing: 12 * scale) {
+                BuddyView(slot: p.slot, size: 58 * scale, border: false)
+                VStack(alignment: .leading, spacing: 3 * scale) {
+                    Text(p.name).font(Theme.font(25 * scale, .black)).foregroundStyle(Theme.ink)
+                        .lineLimit(1).minimumScaleFactor(0.6)
+                    // Upright, the card is as wide as the screen, so the lines fit beside the buddy.
+                    if portrait { lineList(lines, wraps: lines.count <= 3, spread: false) }
                 }
+                Spacer(minLength: 0)
+                VStack(alignment: .trailing, spacing: 0) {
+                    // The round out of 10, and the game so far: the average of the rounds, also out of 10.
+                    Text(p.lastDelta.text)
+                        .font(Theme.font(44 * scale, .black))
+                        .foregroundStyle(Theme.ink)
+                    Text("Overall \(p.score.text)").font(Theme.font(16 * scale, .heavy)).foregroundStyle(Theme.soft)
+                }
+                .fixedSize()
             }
-            Spacer(minLength: 0)
-            VStack(alignment: .trailing, spacing: 0) {
-                // The round out of 10, and the game so far: the average of the rounds, also out of 10.
-                Text(p.lastDelta.text)
-                    .font(Theme.font(44 * scale, .black))
-                    .foregroundStyle(Theme.ink)
-                Text("Overall \(p.score.text)").font(Theme.font(16 * scale, .heavy)).foregroundStyle(Theme.soft)
-            }
-            .fixedSize()
+            // Side by side the cards are narrow, and the points with their decimals squeezed the lines to an
+            // unreadable size: here they take the card's whole width under the name.
+            if !portrait { lineList(lines, wraps: false, spread: true) }
         }
         .padding(.horizontal, 14 * scale)
         .padding(.vertical, 11 * scale)
-        .frame(maxWidth: .infinity, minHeight: (portrait ? 96 : 138) * scale, alignment: .topLeading)
+        // Side by side, every card is as tall as the tallest.
+        .frame(maxWidth: .infinity, minHeight: (portrait ? 96 : 138) * scale, maxHeight: portrait ? nil : .infinity,
+               alignment: .topLeading)
         .panel(lip: Theme.redLip, radius: 30 * scale, depth: 8 * scale)
+    }
+
+    /// The round's lines, popping in one after another. Spread, the points line up along the card's right edge.
+    private func lineList(_ lines: [ScoreLine], wraps: Bool, spread: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 3 * scale) {
+            ForEach(Array(lines.enumerated()), id: \.offset) { k, line in
+                let shown = engine.elapsed > 0.25 + 0.15 * Double(k)
+                row(line, wraps: wraps, spread: spread)
+                    .opacity(shown ? 1 : 0)
+                    .animation(Theme.bounce, value: shown)
+            }
+        }
     }
 
     /// One line: a picture of what was touched (or a symbol), what happened, and the points.
     /// A long line may take two rows when the card has room for it.
-    private func row(_ line: ScoreLine, wraps: Bool) -> some View {
+    private func row(_ line: ScoreLine, wraps: Bool, spread: Bool) -> some View {
         let color: Color = line.points > 0 ? Self.plus : (line.points < 0 ? Self.minus : Theme.soft)
         return HStack(spacing: 6 * scale) {
             if let art = line.art {
@@ -240,6 +255,7 @@ struct ScoreboardOverlay: View {
             }
             Text(line.text).foregroundStyle(Theme.soft).lineLimit(wraps ? 2 : 1).minimumScaleFactor(wraps ? 0.8 : 0.6)
                 .fixedSize(horizontal: false, vertical: wraps)
+            if spread { Spacer(minLength: 4 * scale) }
             Text(line.points.signed).foregroundStyle(color).fixedSize()
         }
         .font(Theme.font(17 * scale, .heavy))

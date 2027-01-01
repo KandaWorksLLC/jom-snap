@@ -220,7 +220,8 @@ struct HowToCaption: View {
                 .lineLimit(2).minimumScaleFactor(0.7)
                 .fixedSize(horizontal: false, vertical: true)
             if let pts = panel.points {
-                Text("\(pts) points")
+                // "−1 point", but "+2 points" and "Up to 6 points".
+                Text(pts + (pts.hasSuffix("1") && !pts.hasSuffix("11") && !pts.hasSuffix("01") ? " point" : " points"))
                     .font(Theme.font(23 * scale, .black))
                     .foregroundStyle(panel.good ? ScoreboardOverlay.plus : ScoreboardOverlay.minus)
             }

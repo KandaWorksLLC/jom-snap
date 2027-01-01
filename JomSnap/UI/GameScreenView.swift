@@ -591,7 +591,6 @@ struct PlayerTag: View {
                     .padding(.horizontal, 11 * scale)
                     .frame(minWidth: 34 * scale, minHeight: 34 * scale)
                     .background(Capsule().fill(Color.white))
-                    .animation(.spring(response: 0.3, dampingFraction: 0.6), value: tally)
             }
         }
         .foregroundStyle(PlayerPalette.text(player.slot))
@@ -600,6 +599,9 @@ struct PlayerTag: View {
         .frame(height: 49 * scale)
         .background(Capsule().fill(player.color))
         .fixedSize()
+        // The whole tag springs when the points change: with only the chip animated it slid over the name
+        // ("Sofi1.7") while the tag was still growing.
+        .animation(.spring(response: 0.3, dampingFraction: 0.6), value: tally)
     }
 }
 
