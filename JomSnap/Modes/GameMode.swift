@@ -735,6 +735,10 @@ final class StatueTagMode: GameMode {
     /// Dancing full marks: moves worth this much on average (a groove is 1, arms up or a big move 2, a jump, a
     /// squat or both hands up 3), one a second, all round.
     private static let topDance = 2.5
+    /// Checks a statue needs, after the one that took its pose, to earn a freeze's points: proof they were seen
+    /// standing there, not a count of frames. A slow or hot phone (and the simulator) checks only a few frames in a
+    /// short look, and a player who stood perfectly still lost the points for it; a real move is still caught.
+    private static let seenStill = 1
 
     /// One turn of one watcher: it turns round over `turn` seconds (stopping partway for `pause` seconds on the
     /// sneaky ones), looks for `hold` seconds, then turns back over `back` seconds. A fake turn (`depth` < 1)
@@ -781,6 +785,12 @@ final class StatueTagMode: GameMode {
     private var frames: [Int: [Pose]] = [:]
     /// When each player's last camera frame was taken in.
     private var freshAt: [Int: Double] = [:]
+    /// New camera frames and the time players were in view this round, for the game's log: the freeze check
+    /// loosens below about 15 frames a second (see docs/HANDOFF.md), and a playtest log shows what the phone managed.
+    private var freshCount = 0
+    private var inView = 0.0
+    private var lastTick: Double?
+    private var stage = 0
     private var lastAward: [Int: Double] = [:]
     private var still: [Int: (points: [Joint: CGPoint], height: CGFloat)] = [:]
     private var over: [Int: Int] = [:]
@@ -808,6 +818,7 @@ final class StatueTagMode: GameMode {
 
     func startRound(_ ctx: RoundContext) {
         let i = ctx.level
+        stage = i
         upper = ctx.upperBody
         aspect = ctx.aspect
         // One watcher on stages 1 to 3, two on 4 to 7, three from stage 8; the world's own watcher comes first.
@@ -845,6 +856,9 @@ final class StatueTagMode: GameMode {
         history = [:]
         frames = [:]
         freshAt = [:]
+        freshCount = 0
+        inView = 0
+        lastTick = nil
         lastAward = [:]
         still = [:]
         over = [:]
@@ -959,6 +973,8 @@ final class StatueTagMode: GameMode {
     func tick(phase: RoundPhase, elapsed: Double, players: [Player]) {
         guard phase != .frozen else { return }
         let t = clock(phase, elapsed: elapsed)
+        let step = lastTick.map { min(0.25, max(0, t - $0)) } ?? 0
+        lastTick = t
         let faces = (0..<watchers.count).map { abs(facing($0, t)) }
         let nearest = faces.max() ?? 0
         let looking = faces.filter { $0 >= 0.97 }.count
@@ -994,7 +1010,9 @@ final class StatueTagMode: GameMode {
             // simulator's) is still checked and can earn its statue points.
             var last = frames[p.id] ?? []
             let fresh = last.last?.points != pose.points || (freshAt[p.id].map { t - $0 >= 0.1 } ?? true)
+            inView += step
             if fresh {
+                freshCount += 1
                 freshAt[p.id] = t
                 last.append(pose)
                 if last.count > 5 { last.removeFirst(last.count - 5) }
@@ -1192,7 +1210,7 @@ final class StatueTagMode: GameMode {
         let k = freezes - 1
         guard k >= 0, k < shares.count - 1 else { return }
         var any = false
-        for (id, n) in checked where n >= 3 && !caughtNow.contains(id) {
+        for (id, n) in checked where n >= Self.seenStill && !caughtNow.contains(id) {
             statueWon[id, default: 0] += shares[k]
             statuesHeld[id, default: 0] += 1
             points[id] = (points[id] ?? 0) + shares[k]
@@ -1230,6 +1248,10 @@ final class StatueTagMode: GameMode {
         var out: [Int: RoundResult] = [:]
         let looker = watchers.first ?? .tiger
         let looks = max(0, shares.count - 1), last = shares.last ?? 0
+        if inView > 1 {
+            let rate = Int((Double(freshCount) / inView).rounded())
+            Diagnostics.log("Statue Tag stage \(stage + 1): \(rate) camera frames a second, \(caughtTimes.values.reduce(0, +)) catches")
+        }
         for p in players {
             guard seen.contains(p.id) else {
                 out[p.id] = RoundResult.notSeen
@@ -1244,7 +1266,7 @@ final class StatueTagMode: GameMode {
                        // Short lines: a card with four of them has no room to wrap.
                        ScoreLine("Statues: \(held) of \(looks)", statueWon[p.id] ?? 0, symbol: "figure.stand")]
             // The last freeze, up to the snap: still all through it, and from stage 7 in the statue pose.
-            let stillAtSnap = !caughtNow.contains(p.id) && (checked[p.id] ?? 0) >= 3
+            let stillAtSnap = !caughtNow.contains(p.id) && (checked[p.id] ?? 0) >= Self.seenStill
             var poseOK = true
             if let target = statuePose {
                 var score: CGFloat = 0
